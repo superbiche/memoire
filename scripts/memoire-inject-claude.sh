@@ -212,10 +212,10 @@ if [[ "$MRP_SOURCE" == "basename" ]]; then
     done
     printf '# [memoire] project identity — no .memoire file in this repo\n'
     if [[ -n "$SUGGESTED" ]]; then
-      printf 'Captures use fallback key "%s". Propose to the operator (their decision): create %s/.memoire with `project: %s`, then have them run the re-key procedure (shared manual ~/.agents/shared/memoire-rekey.md) to fold rows captured under the old key.\n\n' \
+      printf 'Captures use fallback key "%s". Propose to the operator (their decision): create %s/.memoire with `project: %s`, then have them run the re-key procedure (shared skill `my-memoire-rekey`) to fold rows captured under the old key.\n\n' \
         "$PROJECT" "$GIT_ROOT" "$SUGGESTED"
     else
-      printf 'Captures use fallback key "%s". Propose to the operator (their decision): create %s/.memoire with an explicit `project:` key, then have them run the re-key procedure (shared manual ~/.agents/shared/memoire-rekey.md) to fold rows captured under the old key.\n\n' \
+      printf 'Captures use fallback key "%s". Propose to the operator (their decision): create %s/.memoire with an explicit `project:` key, then have them run the re-key procedure (shared skill `my-memoire-rekey`) to fold rows captured under the old key.\n\n' \
         "$PROJECT" "$GIT_ROOT"
     fi
   fi
