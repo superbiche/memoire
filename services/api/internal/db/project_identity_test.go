@@ -76,6 +76,9 @@ func TestProjectIdentityConflictLifecycle(t *testing.T) {
 	if !strings.Contains(got[0].Text(), "proj") || !strings.Contains(got[0].Text(), "/tmp/scratch/proj") {
 		t.Fatalf("alert text must name key and root: %s", got[0].Text())
 	}
+	if !strings.Contains(got[0].Text(), "shared skill `my-memoire-rekey`") || strings.Contains(got[0].Text(), "memoire-rekey.md") {
+		t.Fatalf("alert text must point at the my-memoire-rekey skill, not the removed manual: %s", got[0].Text())
+	}
 
 	// 4. The same root arriving via the registry (operator-curated multi-home):
 	// joins silently and clears the alert.
