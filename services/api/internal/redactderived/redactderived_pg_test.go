@@ -283,6 +283,9 @@ func TestPGPreflightBlocksSecretShapedIdentityPaths(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "identity-key path") {
 		t.Fatalf("apply must refuse on identity-path hits, got: %v", err)
 	}
+	if !strings.Contains(err.Error(), "shared skill `my-memoire-rekey`") || strings.Contains(err.Error(), "memoire-rekey.md") {
+		t.Fatalf("refusal must point at the my-memoire-rekey skill, not the removed manual: %v", err)
+	}
 	if targetRows(t, pg, true) != before {
 		t.Fatal("refused postgres apply mutated the store")
 	}

@@ -36,7 +36,7 @@
 // resolution matches on — redacting one would corrupt identity, not clean
 // it. Instead a preflight scans them and the tool REFUSES to apply while
 // any redaction hit exists there (operator remedy: registry fix + the re-key
-// procedure at ~/.agents/shared/memoire-rekey.md, then rerun).
+// procedure in the shared skill my-memoire-rekey, then rerun).
 //
 // The same key and rules as the raw sweep are used, so markers correlate
 // ([REDACTED:<rule>:<hash8>] with the store HMAC key). The key MUST already
@@ -485,7 +485,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	}
 	report.PreflightHits = preflight
 	if opts.Apply && len(preflight) > 0 {
-		return Report{}, fmt.Errorf("REFUSING --apply: %s hits in identity-key path columns %v — these are resolution keys and cannot be rewritten in place; fix via registry + the operator-run re-key procedure (see the shared manual ~/.agents/shared/memoire-rekey.md; the SQLite-era scripts/memoire-project-move.sh does not apply to the Postgres hub), then rerun", redact.RulesVersion, preflight)
+		return Report{}, fmt.Errorf("REFUSING --apply: %s hits in identity-key path columns %v — these are resolution keys and cannot be rewritten in place; fix via registry + the operator-run re-key procedure (see the shared skill `my-memoire-rekey`; the SQLite-era scripts/memoire-project-move.sh does not apply to the Postgres hub), then rerun", redact.RulesVersion, preflight)
 	}
 
 	for _, t := range targets {

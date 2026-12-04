@@ -2304,7 +2304,7 @@ type ProjectIdentityAlert struct {
 // Text renders the operator-facing alert line (liaison:D239 item 5 wording).
 func (a ProjectIdentityAlert) Text() string {
 	return fmt.Sprintf(
-		"memoire identity conflict: key %q is arriving from %s (source %s, %d events) but is already used by %s — capture continues unblocked; create .memoire / set MEMOIRE_PROJECT there, then have the operator run the re-key procedure (see the shared manual ~/.agents/shared/memoire-rekey.md; the SQLite-era scripts/memoire-project-move.sh does not apply to the Postgres hub) to fold the rows",
+		"memoire identity conflict: key %q is arriving from %s (source %s, %d events) but is already used by %s — capture continues unblocked; create .memoire / set MEMOIRE_PROJECT there, then have the operator run the re-key procedure (see the shared skill `my-memoire-rekey`; the SQLite-era scripts/memoire-project-move.sh does not apply to the Postgres hub) to fold the rows",
 		a.Project, a.Root, a.Source, a.EventCount, a.KnownRoot)
 }
 
