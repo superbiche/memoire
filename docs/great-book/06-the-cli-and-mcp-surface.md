@@ -386,7 +386,7 @@ chapter 2; `raw/` is the custody copy of chapter 3.
 
 ---
 
-*This is the last chapter. For where the system stands right now rather than what it
-is, read `MISSING.md` for the public punch-list of known gaps; for the reasoning
-behind any rule in this book, the numbered decision it cites is the entry in the
-project's private ledgers.*
+*This is the last chapter. For open work and known gaps rather than what the
+system is, check the project tracker; for the reasoning behind any rule in this
+book, the numbered decision it cites is the entry in the project's private
+ledgers.*

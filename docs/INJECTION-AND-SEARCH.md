@@ -17,7 +17,7 @@ switch" below)** — and the
 search/read surface, HTTP and MCP, a session reaches for afterwards. It states
 what the blocks are, how their content is selected, which knob resolves the API
 base, and what foreign clients are owed. Operational detail stays in
-`RUNBOOK.md` and the root `QUICKSTART.md`; current state, in `VERSION` and `MISSING.md`.
+`RUNBOOK.md` and the root `QUICKSTART.md`; current state, in `VERSION` and the project tracker.
 
 ## Master switch: off by default
 
@@ -482,10 +482,9 @@ notify tooling. Resolution there is `MEMOIRE_BASE_URL`, then
 `http://$MEMOIRE_ADDR`, then `http://127.0.0.1:37778`.
 
 The knob is not yet universal, and this contract does not pretend it is. The
-sweep-derived inventory of every consumer that does not yet honor the knob
-lives once, on `gap:base-url-unification` in `ROADMAP.md`, and is deliberately
-not duplicated here — a consumer outside the rule is a gap to close, never a
-second convention.
+remaining consumers that do not yet honor the knob are tracked in Fibery #3109
+(originally `gap:base-url-unification`) and are deliberately not duplicated here
+— a consumer outside the rule is a gap to close, never a second convention.
 
 **There is no config-file fallback, deliberately.** Env or default; a third
 source would let a consumer be pointed somewhere the operator cannot see from

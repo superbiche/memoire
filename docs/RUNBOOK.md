@@ -1,7 +1,7 @@
 # Runbook
 
 Where the system stands and what to pick up next are not in this file:
-read `VERSION` and `MISSING.md` and the re-entry point at the head of `PROGRESS.md`. Everything below is standing operations.
+read `VERSION` and the project tracker (Fibery). Everything below is standing operations.
 
 ## Health
 
@@ -76,7 +76,7 @@ kubectl -n memoire logs deploy/memoire-hub | grep 'request_id=<id>'            #
 ```
 
 A `sqlstate=XX000` (`unrecognized node type`) is a pg_search planner error,
-not a query problem; it is tracked in `MISSING.md` #13. Attach the request id
+not a query problem; it is tracked in Fibery #3087. Attach the request id
 when reporting an occurrence.
 
 ## BM25 search index (pg_search) — the v2 swap (operator step, a20 = A)

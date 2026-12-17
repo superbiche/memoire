@@ -79,7 +79,7 @@ The Great Book in `docs/great-book/` is the manual, one edition per version:
 6. The CLI & MCP surface
 
 `docs/API-SURFACE.json` is the versioned HTTP and MCP inventory, enforced by
-contract tests. `MISSING.md` lists the known gaps of the current version.
+contract tests.
 
 ## Status and license
 

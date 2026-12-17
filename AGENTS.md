@@ -13,8 +13,7 @@ maintainer workflow and the private decision ledger.
 
 ## Current state
 
-`VERSION` carries the current version and its one-line goal; `MISSING.md` is that version's punch-list and
-`ROADMAP.md` its wanted-later ledger. Do not restate current state in this file.
+`VERSION` carries the current version and its one-line goal; open work and known gaps live in the project tracker (Fibery). Do not restate current state in this file.
 
 ## Working rules
 

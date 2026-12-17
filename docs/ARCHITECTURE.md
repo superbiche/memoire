@@ -1,8 +1,6 @@
 # Architecture
 
-> **Planning pointer (2026-07-02):** sequencing decisions for the dual Liaison + Memoire project live in liaison `ROADMAP.md` (master plan; Now gate + Reading protocol). This repo carries slice-level detail only.
-
-> **Split note (2026-07-25, memoire:D178):** the pointer above stands unchanged. This repo now also carries its own `ROADMAP.md`, which is the memoire-local wanted-later ledger ONLY — the deportation target for `MISSING.md` items, carrying `gap:` entries with provenance and a one-line ruling. Cross-project sequencing remains liaison `ROADMAP.md`. The two roadmaps are distinguished by function, not by memory.
+> **Planning pointer (updated 2026-12-17):** open work, sequencing and wanted-later items live in the project tracker (Fibery, project Memoire); the historical `MISSING.md` and `ROADMAP.md` files were harvested and archived under tag `governance-archive-2026-12`. This document carries architecture detail only.
 
 Memoire v0.1 is one write authority: the Go API process. Hooks and adapters either call HTTP or write event envelopes into the file queue. The service drains that queue into SQLite and projects each raw event into a search-visible `raw` observation.
 

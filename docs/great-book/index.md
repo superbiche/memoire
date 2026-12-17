@@ -37,7 +37,7 @@ once it has.
 ## What this book is not
 
 - It is not current state. "Where are we right now" lives in `VERSION` (the
-  version and its goal) and `MISSING.md` (its punch-list). This book is written
+  version and its goal) and the project tracker. This book is written
   prose and is never generated.
 - It is not the rulebook. Agents follow `AGENTS.md`, the tracked contracts and
   the tests and gates in the code.
@@ -50,7 +50,7 @@ A note on citations, since you will see them everywhere. A bare `D<n>` is an
 entry in Memoire's own decision journal; `L<nnnn>` is a short historical
 architecture note; a cross-repository citation carries its prefix, as in
 `liaison:D97`. Paths are relative to the repository root. The public tree
-carries this book, `README.md`, `QUICKSTART.md`, `MISSING.md`, `VERSION`, the
+carries this book, `README.md`, `QUICKSTART.md`, `VERSION`, the
 code, the schemas and `docs/API-SURFACE.json`; the ledgers, the runbook and
 the design documents this book mentions by name live in the private source
 repository, and are named so that you know they exist, not so that you can open
@@ -66,9 +66,6 @@ This edition describes the tree as it stood on the date above.
 
 Memoire is licensed AGPL-3.0-only (D180); the `LICENSE` file and per-file SPDX
 headers are in the tree.
-
-`MISSING.md` is the public punch-list for the current version. Where this book
-says something is not solved, `MISSING.md` is where the open items are filed.
 
 ## Chapters
 

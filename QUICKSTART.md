@@ -210,7 +210,6 @@ In the repository:
 
 - `docs/great-book/` — the manual: what the system is, custody and redaction, the
   full HTTP, CLI and MCP reference.
-- `MISSING.md` — the known gaps of this version.
 - From a checkout, `./scripts/smoke.sh` runs a smoke check against a running API,
   and `make test` runs the default test suite, which includes a standalone-SQLite
   end-to-end test.
