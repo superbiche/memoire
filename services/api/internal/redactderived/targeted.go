@@ -237,8 +237,8 @@ func (s *Selection) scanLinked(ctx context.Context, ex executor, redactor *redac
 
 // check looks at the selection again after an apply: it fills StillReadable
 // and brings LinkedNotRewritten up to date. Rows that cannot be redacted are
-// already in UnredactableRows, unless they came during the run: those count
-// as still readable.
+// already in UnredactableRows, unless they came during the run: an event or an
+// observation then counts as still readable, a linked row is added to the list.
 func (s *Selection) check(ctx context.Context, ex executor, redactor *redact.Redactor) error {
 	if err := s.resolve(ctx, ex); err != nil {
 		return err
@@ -270,7 +270,16 @@ func (s *Selection) check(ctx context.Context, ex executor, redactor *redact.Red
 			s.StillReadable[t.table] = left
 		}
 	}
-	return s.scanLinked(ctx, ex, redactor, &refused)
+	seen := len(refused)
+	if err := s.scanLinked(ctx, ex, redactor, &refused); err != nil {
+		return err
+	}
+	for _, row := range refused[seen:] {
+		if !slices.Contains(s.UnredactableRows, row) {
+			s.UnredactableRows = append(s.UnredactableRows, row)
+		}
+	}
+	return nil
 }
 
 // redact covers the selected events, then the observations linked to them.

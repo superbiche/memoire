@@ -219,6 +219,30 @@ func TestPGTargetedReportsWhatADerivationInserted(t *testing.T) {
 	}
 }
 
+// A linked row the redactor refuses, written during the run, is in the report.
+func TestPGTargetedReportsALateUnredactableLinkedRow(t *testing.T) {
+	dsn, pg, ids := newTargetedPG(t)
+	dropLinkedValues(t, pg)
+	afterTargetedScan = func(table string) {
+		if table != "observations" {
+			return
+		}
+		if _, err := pg.Exec(`INSERT INTO audit_log(action, resource_type, resource_id, details_json, created_at_epoch)
+			VALUES ('observation.review', 'observation', $1, $2, 100)`, fmt.Sprint(derivedBase), deepDoc()); err != nil {
+			t.Errorf("insert during the run: %v", err)
+		}
+	}
+	defer func() { afterTargetedScan = func(string) {} }()
+	r, err := Run(context.Background(), Options{DBPath: dsn, RedactionKeyPath: keyPath(t), Apply: true, EventIDs: ids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := r.Selection.UnredactableRows
+	if len(rows) != 1 || rows[0].Table != "audit_log" || r.Selection.Incomplete() == "" {
+		t.Fatalf("unredactable_rows = %+v, Incomplete() = %q, want the late audit_log row", rows, r.Selection.Incomplete())
+	}
+}
+
 // One transaction: a failure on the observations leaves the events as they were.
 func TestPGTargetedApplyIsAtomic(t *testing.T) {
 	dsn, pg, ids := newTargetedPG(t)
