@@ -180,7 +180,7 @@ first-party client that asks for them.
 | `memoire-forward` | the client half of remote capture: drain a local queue to a remote hub |
 | `memoire-mint-token` | mint a bearer credential with chosen scopes, print it once |
 | `memoire-purge` | hard purge — the deliberate, gated erasure tool |
-| `memoire-redact-derived` | re-apply the current redaction ruleset in place to stored rows |
+| `memoire-redact-derived` | re-apply the current redaction ruleset in place to stored rows, all or those of named events (`--event-ids`) |
 | `memoire-raw-pack` | pack closed days of raw custody into immutable compressed parts |
 | `memoire-pgshadow` | the SQLite⇄PostgreSQL harness: `apply`, `copy`, `replay`, `diff`, `reindex-bm25` |
 | `memoire-mcp` | the MCP server (below) |
@@ -213,7 +213,9 @@ queue files into raw custody, and its writes would queue behind the tool's long
 transaction and land after it. On the PostgreSQL hub a process check cannot see
 other pods, so both tools instead refuse to apply without
 `--i-have-quiesced-the-hub`, the operator's attestation that the hub is scaled
-down and its store jobs are suspended.
+down and its store jobs are suspended. One case is exempt: `memoire-redact-derived
+--event-ids` on PostgreSQL locks the few rows it rewrites, so the hub may keep
+running.
 
 **`memoire-raw-pack` is dry-run by default** and writes only with `--apply`;
 `--verify` prints a digest of the whole raw store and `--unpack PART` rolls one

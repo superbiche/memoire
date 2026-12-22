@@ -62,6 +62,10 @@
 // EmbeddingsInvalidated counts the affected rows, in dry-run too (would-be
 // count); SQLite has no vector lane and always reports 0.
 //
+// Targeted mode (Options.EventIDs; targeted.go) limits the rewrite to named
+// events and the observations linked to them, and can run beside a live hub
+// on Postgres.
+//
 // Gating (env double-gate, quiesce) is the cmd wrapper's concern.
 package redactderived
 
@@ -86,6 +90,10 @@ type Options struct {
 	DBPath           string
 	RedactionKeyPath string
 	Apply            bool
+	// EventIDs limits the run to these events and their linked observations
+	// (targeted.go). nil selects the whole store; an empty non-nil slice is
+	// refused, so a selection that came out empty never widens to everything.
+	EventIDs []int64
 }
 
 type TableReport struct {
@@ -110,6 +118,8 @@ type Report struct {
 	// PreflightHits counts redaction hits (current ruleset) in identity-key path columns
 	// ("table.col" keys). Any nonzero entry blocks apply.
 	PreflightHits map[string]int `json:"preflight_hits,omitempty"`
+	// Selection is set by a targeted run only.
+	Selection *Selection `json:"selection,omitempty"`
 }
 
 // column describes one redaction target column and how to redact it.
@@ -129,6 +139,10 @@ type target struct {
 	// hash that must track the new text). newVals is aligned with columns;
 	// ctx with contextCols. Returned map keys are column names.
 	recompute func(newVals []any, ctx []sql.NullString) (map[string]any, error)
+	// linked is the WHERE clause (events, observations: SQL id lists) that
+	// finds this table's rows holding text derived from a targeted run's
+	// selection. Set on every target a targeted run does not rewrite.
+	linked func(events, observations string) string
 }
 
 // recomputeObservationHash keeps observations.content_hash consistent with
@@ -172,29 +186,44 @@ var targets = []target{
 	},
 	{table: "derivation_runs", idCol: "id", columns: []column{
 		{name: "meta_json", isJSON: true},
+	}, linked: func(events, observations string) string {
+		return "id IN (SELECT run_id FROM run_input_events WHERE event_id IN (" + events + "))" +
+			" OR id IN (SELECT derivation_run_id FROM observations WHERE id IN (" + observations + "))"
 	}},
 	{table: "sessions", idCol: "session_id", columns: []column{
 		{name: "meta_json", isJSON: true},
+	}, linked: func(events, _ string) string {
+		return "session_id IN (SELECT session_id FROM events WHERE id IN (" + events + "))"
 	}},
 	{table: "observation_review_log", idCol: "id", columns: []column{
 		{name: "reason_text", isJSON: false},
-	}},
+	}, linked: byObservation},
 	// Triage suggestions (0017): the judge writes free-text reasons ABOUT
 	// observation content, so the column is the same class as the review
 	// log's reason_text and is enrolled rather than allowlisted. The genre
 	// slug is a closed/short vocabulary the lane emits, not quoted content.
 	{table: "observation_triage_suggestions", idCol: "id", columns: []column{
 		{name: "reason_text", isJSON: false},
-	}},
+	}, linked: byObservation},
 	// Attribution at Stop (0019): the consuming agent's reason line restates
 	// the claim an observation carried, so it quotes content and is enrolled
 	// like the triage reason. Verdict is the closed measured vocabulary.
 	{table: "observation_usage", idCol: "id", columns: []column{
 		{name: "reason", isJSON: false},
+	}, linked: func(events, observations string) string {
+		return "event_id IN (" + events + ") OR observation_id IN (" + observations + ")"
 	}},
+	// resource_id is TEXT: the ids are compared as strings.
 	{table: "audit_log", idCol: "id", columns: []column{
 		{name: "details_json", isJSON: true},
+	}, linked: func(events, observations string) string {
+		return "(resource_type = 'event' AND resource_id IN (SELECT CAST(id AS TEXT) FROM events WHERE id IN (" + events + ")))" +
+			" OR (resource_type = 'observation' AND resource_id IN (SELECT CAST(id AS TEXT) FROM observations WHERE id IN (" + observations + ")))"
 	}},
+}
+
+func byObservation(_, observations string) string {
+	return "observation_id IN (" + observations + ")"
 }
 
 // Targets exposes the enumeration for the schema-drift contract test.
@@ -375,7 +404,9 @@ func (s *store) invalidateEmbeddings(ctx context.Context, ex executor, apply boo
 	return total, nil
 }
 
-func preflightScan(ctx context.Context, ex executor, redactor *redact.Redactor) (map[string]int, error) {
+// countUnredactable makes a value past the depth limit count as a hit instead
+// of failing the scan (targeted mode, where the preflight only informs).
+func preflightScan(ctx context.Context, ex executor, redactor *redact.Redactor, countUnredactable bool) (map[string]int, error) {
 	hits := map[string]int{}
 	for _, g := range preflightGuards {
 		rows, err := ex.QueryContext(ctx, "SELECT "+g.col+" FROM "+g.table)
@@ -392,6 +423,10 @@ func preflightScan(ctx context.Context, ex executor, redactor *redact.Redactor) 
 				continue
 			}
 			out, _, err := redactor.String(v.String)
+			if countUnredactable && errors.Is(err, redact.ErrDepth) {
+				hits[g.table+"."+g.col]++
+				continue
+			}
 			if err != nil {
 				rows.Close()
 				return nil, fmt.Errorf("preflight %s.%s: %w", g.table, g.col, err)
@@ -416,6 +451,9 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	}
 	if opts.RedactionKeyPath == "" {
 		return Report{}, errors.New("missing redaction key path")
+	}
+	if opts.EventIDs != nil && len(opts.EventIDs) == 0 {
+		return Report{}, errors.New("empty event selection (refusing to widen it to the whole store)")
 	}
 	// The key must pre-exist: minting a new one here would break marker
 	// correlation with the write path and the raw sweep, and would make a
@@ -445,6 +483,13 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	if c.pg() {
 		// The hub DSN carries the CNPG password: never in the report.
 		report.DBPath = redactedDSN(opts.DBPath)
+	}
+
+	if opts.EventIDs != nil {
+		if err := runTargeted(ctx, c, redactor, opts, &report); err != nil {
+			return Report{}, err
+		}
+		return report, nil
 	}
 
 	// One Run, one transaction (the single-connection pool makes both spellings
@@ -479,7 +524,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 
 	// Identity-path preflight: inside the transaction so the refusal
 	// judges the same snapshot the updates would mutate.
-	preflight, err := preflightScan(ctx, ex, redactor)
+	preflight, err := preflightScan(ctx, ex, redactor, false)
 	if err != nil {
 		return Report{}, err
 	}
@@ -489,33 +534,9 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	}
 
 	for _, t := range targets {
-		tr, updates, textChangedIDs, err := scanTable(ctx, ex, redactor, t)
-		if err != nil {
-			return Report{}, fmt.Errorf("scan %s: %w", t.table, err)
+		if err := redactTable(ctx, c, ex, redactor, t, scope{}, opts.Apply, &report); err != nil {
+			return Report{}, err
 		}
-		if opts.Apply && len(updates) > 0 {
-			changed, err := applyUpdates(ctx, ex, c, t, updates)
-			if err != nil {
-				return Report{}, fmt.Errorf("update %s: %w", t.table, err)
-			}
-			if changed != len(updates) {
-				return Report{}, fmt.Errorf("update %s: expected %d changed rows, got %d", t.table, len(updates), changed)
-			}
-		}
-		// Vector-lane invalidation (Postgres only), in the same transaction:
-		// a rewritten observation's embedding and text_hash were computed
-		// from its pre-redaction text, so the row must go; the embed worker
-		// re-embeds the redacted text. Only a TEXT change invalidates (a
-		// meta_json-only change leaves the vector valid). Counted in dry-run.
-		if t.table == "observations" && c.pg() && len(textChangedIDs) > 0 {
-			n, err := c.invalidateEmbeddings(ctx, ex, opts.Apply, textChangedIDs)
-			if err != nil {
-				return Report{}, fmt.Errorf("embeddings invalidation: %w", err)
-			}
-			tr.EmbeddingsInvalidated = n
-		}
-		report.Tables[t.table] = tr
-		report.TotalChanged += tr.RowsChanged
 	}
 
 	if c.pg() {
@@ -532,10 +553,53 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	return report, nil
 }
 
+// scope narrows one table scan. The zero value is the full mode: every row,
+// no lock, and a row that cannot be redacted fails the run.
+type scope struct {
+	// tail follows FROM <table>: WHERE, ORDER BY, locking clause.
+	tail string
+	// unredactable, when set, collects the rows that hit the depth limit;
+	// such a row is left whole and the scan goes on.
+	unredactable *[]UnredactableRow
+}
+
+// redactTable scans one table, applies its updates when asked, and adds the
+// result to the report.
+func redactTable(ctx context.Context, c *store, ex executor, redactor *redact.Redactor, t target, sc scope, apply bool, report *Report) error {
+	tr, updates, textChangedIDs, err := scanTable(ctx, ex, redactor, t, sc)
+	if err != nil {
+		return fmt.Errorf("scan %s: %w", t.table, err)
+	}
+	if apply && len(updates) > 0 {
+		changed, err := applyUpdates(ctx, ex, c, t, updates)
+		if err != nil {
+			return fmt.Errorf("update %s: %w", t.table, err)
+		}
+		if changed != len(updates) {
+			return fmt.Errorf("update %s: expected %d changed rows, got %d", t.table, len(updates), changed)
+		}
+	}
+	// Vector-lane invalidation (Postgres only), in the same transaction:
+	// a rewritten observation's embedding and text_hash were computed
+	// from its pre-redaction text, so the row must go; the embed worker
+	// re-embeds the redacted text. Only a TEXT change invalidates (a
+	// meta_json-only change leaves the vector valid). Counted in dry-run.
+	if t.table == "observations" && c.pg() && len(textChangedIDs) > 0 {
+		n, err := c.invalidateEmbeddings(ctx, ex, apply, textChangedIDs)
+		if err != nil {
+			return fmt.Errorf("embeddings invalidation: %w", err)
+		}
+		tr.EmbeddingsInvalidated = n
+	}
+	report.Tables[t.table] = tr
+	report.TotalChanged += tr.RowsChanged
+	return nil
+}
+
 // scanTable returns the report, the pending updates, and — for rows whose
 // FIRST column (the text column on text-bearing targets) the run changes —
 // their ids (the vector-lane invalidation input; empty on other targets).
-func scanTable(ctx context.Context, ex executor, redactor *redact.Redactor, t target) (TableReport, []pendingUpdate, []any, error) {
+func scanTable(ctx context.Context, ex executor, redactor *redact.Redactor, t target, sc scope) (TableReport, []pendingUpdate, []any, error) {
 	tr := TableReport{HitsByRule: map[string]int{}}
 	cols := t.idCol
 	for _, c := range t.columns {
@@ -544,7 +608,7 @@ func scanTable(ctx context.Context, ex executor, redactor *redact.Redactor, t ta
 	for _, c := range t.contextCols {
 		cols += ", " + c
 	}
-	rows, err := ex.QueryContext(ctx, "SELECT "+cols+" FROM "+t.table)
+	rows, err := ex.QueryContext(ctx, "SELECT "+cols+" FROM "+t.table+sc.tail)
 	if err != nil {
 		return tr, nil, nil, err
 	}
@@ -552,6 +616,7 @@ func scanTable(ctx context.Context, ex executor, redactor *redact.Redactor, t ta
 
 	var updates []pendingUpdate
 	var textChangedIDs []any
+nextRow:
 	for rows.Next() {
 		var id any
 		vals := make([]sql.NullString, len(t.columns))
@@ -572,6 +637,7 @@ func scanTable(ctx context.Context, ex executor, redactor *redact.Redactor, t ta
 		changed := false
 		firstChanged := false
 		newVals := make([]any, len(t.columns))
+		rowHits := map[string]int{} // merged once the whole row is redacted
 		for i, c := range t.columns {
 			if !vals[i].Valid || vals[i].String == "" {
 				if vals[i].Valid {
@@ -591,11 +657,16 @@ func scanTable(ctx context.Context, ex executor, redactor *redact.Redactor, t ta
 			} else {
 				out, hits, rerr = redactor.String(vals[i].String)
 			}
+			if sc.unredactable != nil && errors.Is(rerr, redact.ErrDepth) {
+				*sc.unredactable = append(*sc.unredactable, UnredactableRow{
+					Table: t.table, ID: fmt.Sprint(id), Column: c.name, Reason: rerr.Error()})
+				continue nextRow
+			}
 			if rerr != nil {
 				return tr, nil, nil, fmt.Errorf("%s.%s row %v: %w", t.table, c.name, id, rerr)
 			}
 			for _, h := range hits {
-				tr.HitsByRule[h.Rule] += h.Count
+				rowHits[h.Rule] += h.Count
 			}
 			if out != vals[i].String {
 				changed = true
@@ -604,6 +675,9 @@ func scanTable(ctx context.Context, ex executor, redactor *redact.Redactor, t ta
 				}
 			}
 			newVals[i] = out
+		}
+		for rule, n := range rowHits {
+			tr.HitsByRule[rule] += n
 		}
 		if !changed {
 			continue

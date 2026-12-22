@@ -112,3 +112,38 @@ func TestGatedApplyRunsOnFixture(t *testing.T) {
 		t.Fatal("gated apply must report applied=true")
 	}
 }
+
+// --event-ids with no usable id is an error, never a whole-store run.
+func TestEventIDsRefusesAnEmptyList(t *testing.T) {
+	dbPath, keyPath := fixture(t)
+	for _, v := range []string{"", ",", "abc", "0"} {
+		var out, errBuf bytes.Buffer
+		err := run([]string{"--db", dbPath, "--redaction-key", keyPath, "--event-ids", v}, &out, &errBuf)
+		if err == nil || !strings.Contains(err.Error(), "--event-ids") || out.Len() != 0 {
+			t.Fatalf("--event-ids %q must refuse before any scan, got: %v", v, err)
+		}
+	}
+}
+
+// A named event that does not exist is in the report and in the exit status.
+func TestEventIDsReportsAMissingEvent(t *testing.T) {
+	dbPath, keyPath := fixture(t)
+	reportPath := filepath.Join(t.TempDir(), "report.json")
+	var out, errBuf bytes.Buffer
+	err := run([]string{"--db", dbPath, "--redaction-key", keyPath, "--event-ids", "41,42", "--report", reportPath}, &out, &errBuf)
+	if err == nil || !strings.Contains(err.Error(), "event ids not found: 41,42") {
+		t.Fatalf("missing ids must fail the command, got: %v", err)
+	}
+	var report struct {
+		Selection struct {
+			Missing []int64 `json:"missing_event_ids"`
+		} `json:"selection"`
+	}
+	b, rerr := os.ReadFile(reportPath)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if err := json.Unmarshal(b, &report); err != nil || len(report.Selection.Missing) != 2 {
+		t.Fatalf("report selection = %+v, err %v", report.Selection, err)
+	}
+}

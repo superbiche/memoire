@@ -208,3 +208,25 @@ func TestPGDryRunNeedsNoAttestation(t *testing.T) {
 		t.Fatalf("dry-run notice missing from stderr: %q", errBuf.String())
 	}
 }
+
+// A targeted apply locks the rows it rewrites, so it needs no attestation;
+// the env gate stays, and so does the attestation of a full apply.
+func TestPGTargetedApplyNeedsNoAttestation(t *testing.T) {
+	isolateHome(t)
+	t.Setenv("MEMOIRE_REDACT_DERIVED_APPLY", "")
+	var out, errBuf bytes.Buffer
+	args := []string{"--db", unreachableDSN, "--redaction-key", keyOnly(t), "--apply", "--event-ids", "1"}
+	if err := run(args, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "double gate") {
+		t.Fatalf("--event-ids must not replace the env gate, got: %v", err)
+	}
+
+	dsn := newPGDSN(t)
+	t.Setenv("MEMOIRE_REDACT_DERIVED_APPLY", "yes")
+	args[1] = dsn
+	if err := run(args, &out, &errBuf); err != nil {
+		t.Fatalf("targeted postgres apply: %v (stderr: %s)", err, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"total_changed": 1`) {
+		t.Fatalf("the selected event was not rewritten:\n%s", out.String())
+	}
+}

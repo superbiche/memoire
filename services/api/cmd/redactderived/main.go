@@ -18,6 +18,13 @@
 // --i-have-quiesced-the-hub (RUNBOOK "Re-sweep on the Postgres hub"). The
 // report names the store by its password-redacted DSN; the DSN password
 // never reaches stdout, stderr or the report file.
+//
+// Targeted run: --event-ids 1,2,3 limits the run to those events and their
+// linked observations. Same double gate; on Postgres the apply needs no hub
+// attestation, because it locks the rows it rewrites
+// (internal/redactderived/targeted.go gives the argument). A named event that
+// does not exist, or a row that cannot be redacted, is in the report and
+// makes the exit status 1; the other rows are done all the same.
 package main
 
 import (
@@ -56,13 +63,27 @@ func run(args []string, stdout, stderr io.Writer) error {
 	var opts redactderived.Options
 	var reportPath string
 	var hubQuiesced bool
+	var eventIDs string
 	fs.StringVar(&opts.DBPath, "db", "", "store: SQLite path or postgres:// DSN (default: a postgres DSN in MEMOIRE_DB, else <home>/memoire.db)")
 	fs.StringVar(&opts.RedactionKeyPath, "redaction-key", home+"/.memoire/redaction-key", "redaction HMAC key path")
 	fs.BoolVar(&opts.Apply, "apply", false, "apply changes (also requires MEMOIRE_REDACT_DERIVED_APPLY=yes)")
-	fs.BoolVar(&hubQuiesced, "i-have-quiesced-the-hub", false, "Postgres only: attest the hub is quiesced (no API/derive work against the store; required for --apply)")
+	fs.BoolVar(&hubQuiesced, "i-have-quiesced-the-hub", false, "Postgres only: attest the hub is quiesced (no API/derive work against the store; required for --apply without --event-ids)")
+	fs.StringVar(&eventIDs, "event-ids", "", "comma-separated event ids: limit the run to these events and their linked observations")
 	fs.StringVar(&reportPath, "report", "", "optional machine-readable JSON report path")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	// The flag's presence decides, not its value: --event-ids "" (an unset
+	// shell variable) must fail, never fall back to the whole store.
+	var parseErr error
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "event-ids" {
+			opts.EventIDs, parseErr = redactderived.ParseEventIDs(eventIDs)
+		}
+	})
+	if parseErr != nil {
+		return fmt.Errorf("--event-ids: %w", parseErr)
 	}
 
 	// MEMOIRE_DB is consulted only for a Postgres DSN (the hub pods carry
@@ -93,8 +114,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		if isPG {
 			// No process check across pods: explicit operator attestation
-			// (same model as memoire-purge's Postgres gate).
-			if !hubQuiesced {
+			// (same model as memoire-purge's Postgres gate). A targeted
+			// apply locks its rows instead and may run beside the hub.
+			if !hubQuiesced && opts.EventIDs == nil {
 				return errors.New("REFUSING --apply on Postgres: pass --i-have-quiesced-the-hub after quiescing the hub — no API or derive work against the store (RUNBOOK \"Re-sweep on the Postgres hub\")")
 			}
 		} else if os.Getenv("MEMOIRE_REDACT_DERIVED_SKIP_QUIESCE") != "yes" {
@@ -126,6 +148,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	if !opts.Apply {
 		fmt.Fprintln(stderr, "dry-run: no changes made (use --apply with MEMOIRE_REDACT_DERIVED_APPLY=yes)")
+	}
+	if why := report.Selection.Incomplete(); why != "" {
+		return fmt.Errorf("targeted run incomplete: %s; the other selected rows were processed", why)
 	}
 	return nil
 }
