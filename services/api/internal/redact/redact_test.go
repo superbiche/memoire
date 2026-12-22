@@ -5,10 +5,10 @@ package redact
 
 import "testing"
 
-// The pin is the contract Memoire declares in .agents/contracts.json; a core
-// upgrade that changes it must change that pin in the same commit.
+// The rules identity Memoire stamps on every envelope. A core upgrade that
+// changes it is a deliberate edit here and in the docs that name the version.
 func TestRulesVersionPin(t *testing.T) {
-	if RulesVersion != "redact-v7" {
-		t.Fatalf("RulesVersion = %q, want redact-v7", RulesVersion)
+	if RulesVersion != "redact-v8" {
+		t.Fatalf("RulesVersion = %q, want redact-v8", RulesVersion)
 	}
 }

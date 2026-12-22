@@ -97,7 +97,7 @@ neither the queue, nor the raw custody copies, nor the database ever holds the
 value. There is nothing to scrub afterwards because nothing was written.
 
 The ruleset is no longer Memoire's own. It is the shared fleet contract
-`redact-v7`, implemented once in a separate public Go module, Caviar, which
+`redact-v8`, implemented once in a separate public Go module, Caviar, which
 Memoire's `internal/redact` package only forwards to; a rule change is a Caviar
 release and a version bump here, never an edit in this tree. The redactor runs
 over the event's text, payload and metadata, using explicit patterns and

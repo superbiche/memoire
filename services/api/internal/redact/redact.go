@@ -7,11 +7,13 @@
 // content captured by harness hooks never enters the store.
 //
 // Memoire no longer carries its own implementation. This package forwards to
-// the central Go core, github.com/superbiche/caviar/redact (Caviar v0.3.0,
-// the public module; operator rulings a18/a23, a81/a82), which implements the
-// shared contract redact-v7 (~/.agents/shared/contracts/redact-v7.md) and owns
-// the rules, the port tests and the hash-pinned corpus. Nothing here may add logic: a rule change is a
-// Caviar release and a version bump in go.mod, never an edit in this tree.
+// the central Go core, github.com/superbiche/caviar/redact (Caviar v0.5.1,
+// the public module), which implements the rule table redact-v8 and owns the
+// rules, the port tests, the corpus and the performance bounds
+// (~/.agents/shared/contracts/redact-v9.md, Qualification). Memoire checks its
+// pin, the rules identity and its own write paths. Nothing here may add logic:
+// a rule change is a Caviar release and a version bump in go.mod, never an
+// edit in this tree.
 package redact
 
 import core "github.com/superbiche/caviar/redact"
@@ -38,7 +40,8 @@ type Redactor = core.Redactor
 func New(key []byte) *Redactor { return core.New(key) }
 
 // LoadOrCreateKey reads the local redaction key, creating it (32 random
-// bytes, mode 0600) on first use.
+// bytes, mode 0600) when the path is absent. An existing key that is short, a
+// symlink, or readable by group or others is an error and is never replaced.
 func LoadOrCreateKey(path string) ([]byte, error) { return core.LoadOrCreateKey(path) }
 
 // MergeHits sums per-rule counts across several redaction passes.

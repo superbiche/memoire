@@ -123,7 +123,7 @@ what survived the retirement.
 
 ## Caviar: the redaction core
 
-Redaction is a fleet-wide contract, `redact-v7`, implemented once in **Caviar**,
+Redaction is a fleet-wide contract, `redact-v8`, implemented once in **Caviar**,
 a small public Go module with a Python client. Memoire's `internal/redact`
 package forwards to it and adds nothing; the module version is pinned in the
 build. This is a seam in the ordinary sense — a rule change is a Caviar release

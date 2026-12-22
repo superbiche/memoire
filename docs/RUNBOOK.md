@@ -1350,32 +1350,33 @@ ruling 7). Both write paths are covered: `memoire-queue` (all capture
 adapters, client-side in hooks) and `POST /v1/events` / `/v1/events/batch`
 (API backstop for direct HTTP producers).
 
-Rules-only (`redact-v7`, the shared fleet contract
-`~/.agents/shared/contracts/redact-v7.md`; no LLM on the write path).
-Memoire pins `redact: 7` in `.agents/contracts.json`. The implementation is
-the central Go core Caviar (`github.com/superbiche/caviar/redact` v0.3.0, the
-public module; rulings a18, a81/a82); `services/api/internal/redact` only
-forwards to it. Caviar owns the port, its parity tests, the hash-pinned
-corpus and the Python oracle. Builds fetch the module like every other public
-dependency (`proxy.golang.org`, checked by `go.sum` and `sum.golang.org`), so
-no registry credential, file proxy or `GONOSUMDB` entry is needed anywhere;
-the committed file proxy of ruling a33 is retired. A rule change is a Caviar
-release plus an exact `go.mod` bump
-(`records/history/L0008-redact-v7-public-caviar.md`, superseding the build
-route of `records/history/L0005-redact-v6-consumes-caviar.md`).
+Rules-only (`redact-v8`, the shared fleet rule table
+`~/.agents/shared/contracts/redact-v8.md`; no LLM on the write path). The
+implementation is the central Go core Caviar
+(`github.com/superbiche/caviar/redact` v0.5.1, the public module);
+`services/api/internal/redact` only forwards to it. Caviar owns the port, its
+parity tests, the corpus, the Python oracle and the performance bounds
+(`~/.agents/shared/contracts/redact-v9.md`, Qualification). Memoire's gate
+checks the rules identity and Memoire's own write paths with synthetic values;
+it does not run the corpus again. Builds fetch the module like every other
+public dependency (`proxy.golang.org`, checked by `go.sum` and
+`sum.golang.org`), so no registry credential, file proxy or `GONOSUMDB` entry
+is needed anywhere. A rule change is a Caviar release plus an exact `go.mod`
+bump.
 History of the stamp: `redact-v1` (D132, 2026-07-02), `redact-v2`
 (2026-10-07, `json-secret-field`, `url-credentials`, marker ownership),
 `redact-v5` (2026-10-08, operator rulings Q1–Q8; v3 and v4 were superseded
 before any consumer adopted them; the hub was rolled back from it on
 2026-10-09 for over-redaction), `redact-v6` (2026-10-10, rulings a18/a28),
-`redact-v7` (2026-10-12, rulings a81/a82). When the filter runs, every valid envelope
+`redact-v7` (2026-10-12, rulings a81/a82), `redact-v8` (2026-12-22, five more
+credential shapes). When the filter runs, every valid envelope
 with object (or no) metadata is stamped `redaction_rules_version` with the
 ruleset of the LAST Memoire writer that filtered it, hit or no hit: a pending
 file redacted on a capture host and forwarded is re-stamped by the hub's own
 filter (its hit list is kept and merged), so the stamp is the latest
 attestation, not the original capture's. Reading it on older stock: a
-`redact-v6`, `redact-v5`, `redact-v2` or `redact-v1` stamp means "last
-filtered before `redact-v7` was adopted" — a cautious starting selection, not a complete inventory: the two v2
+`redact-v7`, `redact-v6`, `redact-v5`, `redact-v2` or `redact-v1` stamp means "last
+filtered before `redact-v8` was adopted" — a cautious starting selection, not a complete inventory: the two v2
 rules ran under the `redact-v1` label for part of 2026-10-07
 (`capture-live-20261007c` to `capture-live-20261007d`); events written before
 the universal stamp carry NO version unless a rule hit them; and a capture
@@ -1388,7 +1389,7 @@ stored stock (on the hub: "Re-sweep on the Postgres hub" below; the v6 run
 is deferred by operator ruling, 2026-10-10). No version-selective replay
 exists yet.
 
-Rules (28, contract order is law: shapes first, then query parameters and
+Rules (33, contract order is law: shapes first, then query parameters and
 headers, then JSON fields and objects, URL credentials, CLI flags, mysql `-p`,
 env assignments, bare bearer phrases): PEM private-key blocks (procedure P3:
 BEGIN located, END or the first blank line after the header block, bounded by
@@ -1396,6 +1397,10 @@ the next BEGIN), JWTs, AWS access keys (`AKIA`/`ASIA`), OpenAI keys, GitHub
 classic + fine-grained PATs, GitLab PATs, liaison letterbox tokens
 (`lbx1_…`), Slack tokens, Google API keys, Stripe keys, Hugging Face, npm,
 PyPI and Tailscale tokens, age secret keys, Grafana service-account tokens,
+since v8 GitHub stateless installation tokens (`ghs_<app id>_<JWT>`), GitLab CI
+job tokens (`glcbt-`, with an instance prefix), Cloudflare tokens (`cfast_`,
+`cfut_`, `cfat_`, `cfk_`), Gemini auth keys (`AQ.`) and Antiphon capability
+tokens (`antiphon_cap_`),
 signed-URL / OAuth query parameters (`X-Amz-Signature`, `sig`, `code`…),
 `Authorization: Bearer` values, credential headers (`Cookie`, `X-Api-Key`,
 `Private-Token`…, the rest of the line), bare values under secret-named JSON
@@ -1435,7 +1440,10 @@ Reference/placeholder shapes are exempt and survive readable when they are
 the COMPLETE value: `op://` handles, `$VAR`/`${VAR}`/`${{…}}`/`$(…)`/`{{…}}`
 templates, `{env:…}` references, `<placeholders>`, `%VAR%`, the words
 `required`/`optional`/`undefined`/`redacted`/`[filtered]`…, runs of three or
-more `*`, and changeme/placeholder/example/dummy/your- prefixes. Known
+more `*`, and changeme/placeholder/example/dummy/your- prefixes. Since v8 an
+exact upper-case documentation password in a URL (`PASSWORD`, `TOKEN`…) and a
+whole-path value of a variable named `*_DIRECTORY`, `*_DIR`, `*_FILE` or
+`*_PATH` stay readable too. Known
 collisions, by design: ordinary text shaped like a credential (`token` plus
 any 20+-character word, `code=` query values) is redacted — information loss
 without leak.
@@ -1443,8 +1451,14 @@ without leak.
 A match becomes `[REDACTED:<rule>:<hash8>]` — hash8 is an HMAC-SHA256 prefix
 keyed by a machine-local key (`$MEMOIRE_HOME/redaction-key`, auto-created,
 0600), so occurrences of the same secret correlate across events while an
-offline reader cannot dictionary-attack weak passwords from markers. Losing
-the key only breaks cross-event correlation, never data. A matched value is
+offline reader cannot dictionary-attack weak passwords from markers. Since
+Caviar 0.5.1 the loader refuses a key file that is a symlink, shorter than 16
+bytes, or readable or writable by group or others, and never replaces it: every
+write then fails with `redaction key: invalid redaction key file`. Before a
+deploy that crosses this version, check the mode on every host that writes, and
+on the hub's volume, where a pod `fsGroup` can have added group bits:
+`stat -c %a <home>/redaction-key` must print `600` (or `400`); if not,
+`chmod 600`. Losing the key only breaks cross-event correlation, never data. A matched value is
 replaced by its marker; a marked value is never re-wrapped by a later
 capturing rule (a PEM block is still taken whole), but a second secret inside
 the same assignment is not separately redacted.
@@ -1507,10 +1521,10 @@ Procedure (`kubectl -n memoire`; an ops image that contains this
 ```sh
 # 0. Operator pod: the "Hard purge on the Postgres hub" pod spec, named
 #    memoire-redact-op (ops image, custody PVC at /data, MEMOIRE_DB from the
-#    secret). Check the key exists and is at least 16 bytes, without
-#    reading it (the loader would regenerate a short or unreadable key,
-#    breaking marker correlation; a fresh hub key is never authorized):
-kubectl -n memoire exec memoire-redact-op -- sh -c 'test -r /data/redaction-key && [ "$(wc -c < /data/redaction-key)" -ge 16 ] && echo key-ok'
+#    secret). Check the key exists, is at least 16 bytes and is private,
+#    without reading it (the loader refuses any other key; a fresh hub key
+#    is never authorized):
+kubectl -n memoire exec memoire-redact-op -- sh -c 'test -r /data/redaction-key && [ "$(wc -c < /data/redaction-key)" -ge 16 ] && case "$(stat -c %a /data/redaction-key)" in 600|400) echo key-ok;; esac'
 #    No "key-ok": stop and investigate the key's custody before going on.
 
 # 1. Dry-run (hub may stay up): read-only counts per table and rule.

@@ -31,7 +31,7 @@ account, no hosted tier and no telemetry. Memoire is single-operator by design.
   `memoire-raw-pack`). Deleting an event only hides it; `memoire-purge` is the
   deliberate, gated hard delete.
 - **Redaction at the source**: secret-shaped content is removed before anything
-  is written, by the shared `redact-v7` ruleset (Caviar). It fails closed.
+  is written, by the shared `redact-v8` ruleset (Caviar). It fails closed.
 - **Search and reads**: full-text search, timeline, context and by-id reads over
   raw records, with a date on every hit and an optional `occurred_after`
   bound. Four read-only MCP tools (`memoire_search`, `memoire_timeline`,

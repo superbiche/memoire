@@ -129,7 +129,7 @@ func TestWriteRedactsSecretsWhenEnabled(t *testing.T) {
 	if !strings.Contains(s, "op://Vault/db/pass") {
 		t.Fatalf("op:// reference must survive redaction")
 	}
-	if !strings.Contains(s, `"redactions"`) || !strings.Contains(s, "redact-v7") {
+	if !strings.Contains(s, `"redactions"`) || !strings.Contains(s, "redact-v8") {
 		t.Fatalf("redaction metadata missing from envelope:\n%s", s)
 	}
 }
@@ -155,7 +155,7 @@ func TestWriteStampsRulesVersionOnCleanEvent(t *testing.T) {
 	}
 	b, _ := os.ReadFile(res.Path)
 	s := string(b)
-	if !strings.Contains(s, "redact-v7") || strings.Contains(s, "redact-v0") {
+	if !strings.Contains(s, "redact-v8") || strings.Contains(s, "redact-v0") {
 		t.Fatalf("clean event must carry the current rule-set version and drop the producer's:\n%s", s)
 	}
 	if strings.Contains(s, `"redactions"`) {
@@ -187,7 +187,7 @@ func TestForwardedHitListSurvivesHubWalk(t *testing.T) {
 	if !strings.Contains(s, `"rule":"aws-access-key"`) || !strings.Contains(s, `"rule":"env-secret-assignment"`) || strings.Count(s, `"count":1`) != 2 {
 		t.Fatalf("hub must merge its new hit with the forwarded local hit list:\n%s", s)
 	}
-	if !strings.Contains(s, `"redaction_rules_version":"redact-v7"`) || strings.Contains(s, "redact-v1") {
+	if !strings.Contains(s, `"redaction_rules_version":"redact-v8"`) || strings.Contains(s, "redact-v1") {
 		t.Fatalf("hub re-stamps the version with the filter that ran last:\n%s", s)
 	}
 	// Clean hub walk: markers only, no new hit — the local list still survives.
@@ -198,7 +198,7 @@ func TestForwardedHitListSurvivesHubWalk(t *testing.T) {
 	}
 	b2, _ := os.ReadFile(res2.Path)
 	s2 := string(b2)
-	if !strings.Contains(s2, `"rule":"openai-key"`) || !strings.Contains(s2, `"count":1`) || !strings.Contains(s2, `"redaction_rules_version":"redact-v7"`) {
+	if !strings.Contains(s2, `"rule":"openai-key"`) || !strings.Contains(s2, `"count":1`) || !strings.Contains(s2, `"redaction_rules_version":"redact-v8"`) {
 		t.Fatalf("clean hub walk must keep the forwarded hit list and re-stamp the version:\n%s", s2)
 	}
 }
@@ -218,7 +218,7 @@ func TestWriteBytesStampsRulesVersionOnCleanEnvelope(t *testing.T) {
 		}
 		b, _ := os.ReadFile(res.Path)
 		s := string(b)
-		if !strings.Contains(s, `"redaction_rules_version":"redact-v7"`) || strings.Contains(s, "redact-v0") {
+		if !strings.Contains(s, `"redaction_rules_version":"redact-v8"`) || strings.Contains(s, "redact-v0") {
 			t.Fatalf("%s: clean HTTP envelope must carry the current version and drop the producer's:\n%s", name, s)
 		}
 		if strings.Contains(s, `"redactions"`) {
@@ -331,7 +331,7 @@ func TestCarriedHitListNeverAuthorsViolation(t *testing.T) {
 	}
 	b, _ := os.ReadFile(res.Path)
 	s := string(b)
-	if strings.Contains(s, "redaction_contract_violation") || !strings.Contains(s, `"rule": "openai-key"`) || !strings.Contains(s, "redact-v7") {
+	if strings.Contains(s, "redaction_contract_violation") || !strings.Contains(s, `"rule": "openai-key"`) || !strings.Contains(s, "redact-v8") {
 		t.Fatalf("CLI: carried list must survive without authoring a violation:\n%s", s)
 	}
 	res2, err := Write(context.Background(), cfg, db.EventInput{

@@ -87,12 +87,13 @@ Envelope JSON shape (unchanged from v1; D41 feed shape untouched):
 
 ## Redaction (memoire:D136 R-2)
 
-- The contract ruleset is `redact-v7` — the shared fleet contract
-  `~/.agents/shared/contracts/redact-v7.md`, implemented by the central Go
-  core Caviar (`github.com/superbiche/caviar/redact` v0.3.0, the public
-  module; operator rulings a18, a81/a82), which
-  `services/api/internal/redact` forwards to (`RulesVersion`, pin
-  `redact: 7`). Correction 2026-10-12 (rulings a81/a82): `redact-v6` →
+- The contract ruleset is `redact-v8` — the shared fleet rule table
+  `~/.agents/shared/contracts/redact-v8.md`, implemented by the central Go
+  core Caviar (`github.com/superbiche/caviar/redact` v0.5.1, the public
+  module), which `services/api/internal/redact` forwards to (`RulesVersion`).
+  The API and the split of qualification work between Caviar and its consumers
+  are `redact-v9.md`. Correction 2026-12-22: `redact-v7` → `redact-v8`, five
+  more credential shapes. Correction 2026-10-12 (rulings a81/a82): `redact-v6` →
   `redact-v7`, the over-redaction fix from the hub sample, consumed from the
   public Caviar module. Correction 2026-10-10 (rulings a18/a28): `redact-v5` →
   `redact-v6`, the v5 consumers' over-redaction fix; Memoire carries no
@@ -101,11 +102,11 @@ Envelope JSON shape (unchanged from v1; D41 feed shape untouched):
   straight from `redact-v2` to `redact-v5` (v3 and v4 were superseded
   unadopted). Correction 2026-10-07 (Fibery #616 decision 3): `redact-v1` →
   `redact-v2` after adding `json-secret-field`, `url-credentials` and the
-  marker-ownership predicate. Liaison still declares
-  `liaison_redaction_rules_version: "redact-v1"` until it adopts
-  `redact-v7` through Caviar's Python distribution (the `caviar-redact`
-  wheel, exact version; skipping v2 to v6); that mismatch is tolerated — the
-  violation stamp below is hit-based, never a version comparison.
+  marker-ownership predicate. Liaison declares the ruleset of its own Caviar
+  pin in `liaison_redaction_rules_version` (`redact-v8`; `redact-v1` on events
+  sent before it adopted Caviar). A mismatch with Memoire's version is
+  tolerated — the violation stamp below is hit-based, never a version
+  comparison.
   Distribution is the CONTRACT, not keys: liaison adopts the contract's
   implementation verbatim and uses plain-SHA-256
   markers on its internal path; it never holds Memoire's keyed-marker HMAC
@@ -114,8 +115,7 @@ Envelope JSON shape (unchanged from v1; D41 feed shape untouched):
   (idempotent), so a liaison-redacted envelope passes Memoire's backstop
   untouched.
 - Liaison MUST pre-redact the envelope (all string values and keys) to
-  the ruleset it declares (`redact-v1` today, `redact-v7` once adopted) before
-  send, and declares it via
+  the ruleset it declares before send, and declares it via
   `metadata.liaison_redaction_rules_version`. Pre-redaction REPLACES the v1
   reject-on-risk behavior: secret-shaped content is masked, not refused.
 - Memoire's queue-writer backstop stays enabled on both transports (defense
@@ -163,6 +163,15 @@ Memoire as an exact `go.mod` bump forwarded by `services/api/internal/redact`;
 liaison follows the pattern set, never the reverse.
 
 Correction log:
+
+- 2026-12-22 — `redact-v7` → `redact-v8` (Memoire). The rule table gains
+  `github-stateless-token`, `gitlab-job-token`, `cloudflare-token`,
+  `gemini-auth-key` and `antiphon-capability-token`, and leaves two shapes
+  readable that v7 masked: exact upper-case documentation passwords in URLs
+  (`USER:PASSWORD@`) and whole-path values of variables named `*_DIRECTORY`,
+  `*_DIR`, `*_FILE` or `*_PATH`. Marker grammar unchanged. Memoire imports
+  `github.com/superbiche/caviar` at exactly v0.5.1. Liaison already declares
+  `redact-v8`.
 
 - 2026-10-12 — `redact-v6` → `redact-v7` (Memoire; operator rulings a81
   (Caviar's public release) and a82). The shared contract `redact-v7.md` owns
