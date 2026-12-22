@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 """Scorecard for the derive bench (docs/DERIVE-BENCH-DESIGN.md §5).
 

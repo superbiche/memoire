@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 set -uo pipefail
 
@@ -1813,7 +1813,7 @@ if run_test T31; then
 echo "== T31 every new file carries the SPDX header in its first three lines"
 for f in scripts/memoire-capture-opencode.sh scripts/memoire-capture-opencode-tick.sh scripts/capture-opencode-tick-timer.sh \
          tests/foreign/opencode-capture.sh scripts/tests/opencode-capture-tick-test.sh tests/foreign/fixtures/opencode-census.sql; do
-  head -3 "$ROOT/$f" | grep -q 'SPDX-License-Identifier: AGPL-3.0-only' || fail "T31: missing SPDX header: $f"
+  head -3 "$ROOT/$f" | grep -q 'SPDX-License-Identifier: MIT' || fail "T31: missing SPDX header: $f"
 done
 pass T31 "6 files"
 fi

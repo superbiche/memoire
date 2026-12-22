@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Michel Tomas
 
 // Package redact is the defense-at-source secret filter (GOVERNANCE-DESIGN.md

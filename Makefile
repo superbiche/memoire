@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 
 .PHONY: check githooks test-core test-ops ops-image pg-shadow-up pg-shadow-down pg-copy pg-replay pg-diff dev derive test smoke check-health restart-smoke codex-capture-smoke codex-rollout-capture-test opencode-capture-test acpx-capture-test muse-capture-test coverage coverage-check qwen-rollout-smoke redaction-smoke claude-capture-smoke build ui quadlet-image quadlet-install quadlet-start quadlet-rebuild quadlet-stop quadlet-status quadlet-health fmt dist dist-sign dist-check

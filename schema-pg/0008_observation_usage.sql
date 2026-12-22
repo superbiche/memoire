@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 -- Copyright (C) 2026 Michel Tomas
 
 -- schema-pg/0008_observation_usage.sql — PostgreSQL twin of

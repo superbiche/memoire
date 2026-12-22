@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 # D183 — FTS latency baseline over the frozen reference query set
 # (reference-queries.tsv beside this script; header skipped). Runs each

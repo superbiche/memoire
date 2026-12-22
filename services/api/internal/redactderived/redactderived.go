@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Michel Tomas
 
 // Package redactderived applies the current redaction ruleset (redact.RulesVersion) to the DERIVED stores

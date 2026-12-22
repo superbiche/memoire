@@ -227,10 +227,10 @@ packaging artifact is a signed tarball: `make dist` builds it with its checksums
 `make dist-check` validates the existing artifact, and `make dist-sign` is the
 operator-present step that produces the detached signature.
 
-**The license is AGPL-3.0-only (D180, 2026-07-28).** The `LICENSE` file and
-per-file SPDX headers are in the tree. The framing that appeared while this book
-was first commissioned — AGPL as a direction not yet ruled — was closed by that
-ruling.
+**The license is MIT (operator ruling, 2026-12-22).** The `LICENSE` file and
+per-file SPDX headers are in the tree. The posture was AGPL-3.0-only from the
+2026-07-28 ruling (D180) until that date; commits and tags published before it
+stay under the license they were published with.
 
 ## The seam contract set
 

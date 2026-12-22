@@ -84,4 +84,4 @@ contract tests.
 ## Status and license
 
 Pre-release `0.x`; the version and its goal are in `VERSION`. Licensed
-AGPL-3.0-only — see `LICENSE`.
+MIT — see `LICENSE`.

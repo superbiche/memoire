@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: AGPL-3.0-only
+<!-- SPDX-License-Identifier: MIT
      Copyright (C) 2026 Michel Tomas -->
 <script setup lang="ts">
 // Triage lane v1, STAGE 2 (R-C): the confirm/elevation glance over the
