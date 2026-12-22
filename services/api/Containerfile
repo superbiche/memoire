@@ -9,7 +9,7 @@ COPY services/ui/ ./
 # vite outDir is ../api/internal/ui/dist → /src/services/api/internal/ui/dist
 RUN npm run build
 
-FROM golang:1.26.11-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS build
+FROM golang:1.26.12-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 AS build
 WORKDIR /src
 COPY go.work ./
 COPY services/api/go.mod services/api/go.sum* ./services/api/
@@ -52,7 +52,7 @@ CMD ["memoire-api"]
 # the lane-fresh gate), snapshot custody leg. Carries the operational
 # binaries, the scripts they exec, and the shell toolchain the scripts
 # assume. Built as a separate target: podman build --target ops.
-FROM golang:1.26.11-trixie@sha256:9d04cecbc3a5e9781700b86e19d52cb120f13a4bd201f5efb35de29e4c25ba1d AS opsbuild
+FROM golang:1.26.12-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 AS opsbuild
 WORKDIR /src
 COPY --from=build /src /src
 RUN CGO_ENABLED=1 go build -tags sqlite_fts5 -o /out/memoire-derive ./services/api/cmd/derive \
