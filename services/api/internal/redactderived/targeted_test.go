@@ -83,6 +83,20 @@ func newTargetedSQLite(t *testing.T) (string, *sql.DB, []int64) {
 	return dbPath, conn, seedTargeted(t, conn)
 }
 
+// dropLinkedValues removes every value from the tables a targeted run only
+// reports: the quotes above, and the one fixtureStmts puts in the session.
+func dropLinkedValues(t *testing.T, conn *sql.DB) {
+	t.Helper()
+	for _, q := range []string{
+		`DELETE FROM observation_review_log`, `DELETE FROM observation_usage`, `DELETE FROM audit_log`,
+		`UPDATE sessions SET meta_json = '{}'`,
+	} {
+		if _, err := conn.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // splitRows separates the store image into the rows a targeted run over ids
 // may rewrite and all the others.
 func splitRows(t *testing.T, conn *sql.DB) (selected, others string) {
@@ -151,6 +165,11 @@ func checkTargeted(t *testing.T, db string, conn *sql.DB, ids []int64) {
 			t.Errorf("linked_not_rewritten[%s].rows_changed = %d, want 1", table, got)
 		}
 	}
+	// Text that stays readable is never a clean result, dry-run included.
+	if why := dry.Selection.Incomplete(); !strings.Contains(why, "observation_review_log") ||
+		!strings.Contains(why, "observation_usage") || !strings.Contains(why, "audit_log") {
+		t.Errorf("Incomplete() = %q, want the three tables that keep a value", why)
+	}
 	if len(dry.Selection.LinkedNotRewritten) != len(targets)-2 {
 		t.Errorf("linked_not_rewritten names %d tables, want every other target (%d)", len(dry.Selection.LinkedNotRewritten), len(targets)-2)
 	}
@@ -198,6 +217,12 @@ func checkTargeted(t *testing.T, db string, conn *sql.DB, ids []int64) {
 	}
 	if s, o := splitRows(t, conn); s != selAfter || o != othersBefore {
 		t.Fatal("the second targeted apply changed the store")
+	}
+
+	// Once no linked row holds a value, nothing is left to say.
+	dropLinkedValues(t, conn)
+	if clean := run(true).Selection; clean.Incomplete() != "" {
+		t.Fatalf("Incomplete() = %q, want nothing", clean.Incomplete())
 	}
 }
 

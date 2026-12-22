@@ -156,8 +156,9 @@ and the audit-bearing text columns — in one repeatable-read transaction on
 PostgreSQL, dry-run by default, double-gated by `--apply` and
 `MEMOIRE_REDACT_DERIVED_APPLY=yes`. With `--event-ids` it covers only the named
 events and the observations linked to them, and on PostgreSQL that narrow run
-may work beside a live hub, because it locks each row before it reads it. It
-does not rewrite `raw/` files; that is the retroactive sweep's job, below.
+may work beside a serving hub API, because it locks each row before it reads it;
+derivation still has to be stopped, because it could write back text it had
+already read. The tool does not rewrite `raw/` files; that is the retroactive sweep's job, below.
 
 ## Deleting is a visibility act
 

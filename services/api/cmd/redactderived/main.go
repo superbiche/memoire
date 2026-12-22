@@ -20,11 +20,12 @@
 // never reaches stdout, stderr or the report file.
 //
 // Targeted run: --event-ids 1,2,3 limits the run to those events and their
-// linked observations. Same double gate; on Postgres the apply needs no hub
-// attestation, because it locks the rows it rewrites
-// (internal/redactderived/targeted.go gives the argument). A named event that
-// does not exist, or a row that cannot be redacted, is in the report and
-// makes the exit status 1; the other rows are done all the same.
+// linked observations. Same double gate; on Postgres the hub may keep serving,
+// because the apply locks the rows it rewrites, but no derivation may run:
+// --i-have-quiesced-derivation attests it (internal/redactderived/targeted.go
+// gives the argument). A named event that does not exist, a row that cannot be
+// redacted, and linked text left readable are in the report and make the exit
+// status 1; the other rows are done all the same.
 package main
 
 import (
@@ -63,11 +64,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 	var opts redactderived.Options
 	var reportPath string
 	var hubQuiesced bool
+	var derivationQuiesced bool
 	var eventIDs string
 	fs.StringVar(&opts.DBPath, "db", "", "store: SQLite path or postgres:// DSN (default: a postgres DSN in MEMOIRE_DB, else <home>/memoire.db)")
 	fs.StringVar(&opts.RedactionKeyPath, "redaction-key", home+"/.memoire/redaction-key", "redaction HMAC key path")
 	fs.BoolVar(&opts.Apply, "apply", false, "apply changes (also requires MEMOIRE_REDACT_DERIVED_APPLY=yes)")
 	fs.BoolVar(&hubQuiesced, "i-have-quiesced-the-hub", false, "Postgres only: attest the hub is quiesced (no API/derive work against the store; required for --apply without --event-ids)")
+	fs.BoolVar(&derivationQuiesced, "i-have-quiesced-derivation", false, "Postgres only: attest that no derivation runs against the store (enough for --apply with --event-ids; the hub API may keep serving)")
 	fs.StringVar(&eventIDs, "event-ids", "", "comma-separated event ids: limit the run to these events and their linked observations")
 	fs.StringVar(&reportPath, "report", "", "optional machine-readable JSON report path")
 	if err := fs.Parse(args); err != nil {
@@ -98,8 +101,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		opts.DBPath = filepath.Join(home, ".memoire", "memoire.db")
 	}
 	isPG := memdb.IsPostgresDSN(opts.DBPath)
-	if hubQuiesced && !isPG {
-		return errors.New("--i-have-quiesced-the-hub applies only to a Postgres store; the SQLite engine checks for a live memoire-derive process itself")
+	if (hubQuiesced || derivationQuiesced) && !isPG {
+		return errors.New("--i-have-quiesced-the-hub and --i-have-quiesced-derivation apply only to a Postgres store; the SQLite engine checks for a live memoire-derive process itself")
 	}
 
 	if !isPG {
@@ -115,7 +118,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if isPG {
 			// No process check across pods: explicit operator attestation
 			// (same model as memoire-purge's Postgres gate). A targeted
-			// apply locks its rows instead and may run beside the hub.
+			// apply locks its rows, so the API may keep serving, but a
+			// derivation could write back text it had already read.
+			if opts.EventIDs != nil && !hubQuiesced && !derivationQuiesced {
+				return errors.New("REFUSING --apply --event-ids on Postgres: pass --i-have-quiesced-derivation once no derivation runs against the store (the hub API may keep serving)")
+			}
 			if !hubQuiesced && opts.EventIDs == nil {
 				return errors.New("REFUSING --apply on Postgres: pass --i-have-quiesced-the-hub after quiescing the hub — no API or derive work against the store (RUNBOOK \"Re-sweep on the Postgres hub\")")
 			}

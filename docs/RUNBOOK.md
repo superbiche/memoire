@@ -1563,10 +1563,13 @@ When the rows that hold a value are known, name their events instead of
 rewriting the whole store:
 
 ```sh
-# Dry-run, then apply. On the Postgres hub nothing has to be stopped.
+# Dry-run, then apply. On the Postgres hub the API may keep serving, but no
+# derivation may run (no memoire-derive process, CronJob or Job): the apply
+# wants --i-have-quiesced-derivation as the attestation.
 memoire-redact-derived --redaction-key /data/redaction-key --event-ids 123,456
 MEMOIRE_REDACT_DERIVED_APPLY=yes memoire-redact-derived \
-  --redaction-key /data/redaction-key --event-ids 123,456 --apply
+  --redaction-key /data/redaction-key --event-ids 123,456 --apply \
+  --i-have-quiesced-derivation   # Postgres only
 ```
 
 It rewrites those `events` rows and the `observations` linked to them: the raw
@@ -1582,22 +1585,31 @@ adds `selection`:
 - `linked_not_rewritten`: the other tables that can quote the selection
   (derivation runs, sessions, review log, triage suggestions, usage reasons,
   audit log), with the number of linked rows and of rows the ruleset would
-  change. A non-zero `rows_changed` there means the value may remain in that
+  change. A non-zero `rows_changed` there means the value remains in that
   table; only the full run rewrites it.
+- `still_readable`: after an apply, the events and linked observations, by
+  table, that still hold a value the ruleset masks. The apply looks at the
+  selection again once it has committed, so this names a row that appeared
+  meanwhile. Run it again.
 
-A missing event or an unredactable row makes the exit status 1, after the report
-is written and the other rows are committed. An empty `--event-ids` is refused.
+The exit status is 1 when anything above is left: a missing event, an
+unredactable row, a non-zero `rows_changed` in `linked_not_rewritten` (in a
+dry-run too), or `still_readable`. The report is written and the other rows are
+committed all the same. An empty `--event-ids` is refused.
 A hit in an identity path is reported in `preflight_hits` and does not refuse a
 targeted apply, which never rewrites those columns.
 
-Why the hub may keep running on Postgres: the apply is one transaction that
+Why the hub API may keep serving on Postgres: the apply is one transaction that
 locks each row as it reads it, so it redacts the latest committed version and
 nothing can change that version before it is overwritten. A hub write to the
 same row waits, then applies to the redacted row; ingest is not blocked. If the
 tool waits more than 10 seconds for a row, or meets a deadlock, everything is
-rolled back: run it again. Finish with a second run, which must report
-`total_changed` 0. It also finds an observation that a derivation running at
-the same moment inserted from the old text. On SQLite the guard on a live
+rolled back: run it again.
+
+Why no derivation may run: it reads the events, works for minutes, then inserts
+its observations. One that read the old text would insert it after the apply,
+and no lock or check in the tool can see that coming. Finish with a second run,
+which must report `total_changed` 0. On SQLite the guard on a live
 `memoire-derive` stays.
 
 Limits:

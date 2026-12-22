@@ -209,9 +209,10 @@ func TestPGDryRunNeedsNoAttestation(t *testing.T) {
 	}
 }
 
-// A targeted apply locks the rows it rewrites, so it needs no attestation;
-// the env gate stays, and so does the attestation of a full apply.
-func TestPGTargetedApplyNeedsNoAttestation(t *testing.T) {
+// A targeted apply locks the rows it rewrites, so the hub API may keep
+// serving, but it wants the attestation that no derivation runs; the env gate
+// stays, and that attestation does not open a full apply.
+func TestPGTargetedApplyNeedsTheDerivationAttestation(t *testing.T) {
 	isolateHome(t)
 	t.Setenv("MEMOIRE_REDACT_DERIVED_APPLY", "")
 	var out, errBuf bytes.Buffer
@@ -219,10 +220,18 @@ func TestPGTargetedApplyNeedsNoAttestation(t *testing.T) {
 	if err := run(args, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "double gate") {
 		t.Fatalf("--event-ids must not replace the env gate, got: %v", err)
 	}
+	t.Setenv("MEMOIRE_REDACT_DERIVED_APPLY", "yes")
+	if err := run(args, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--i-have-quiesced-derivation") {
+		t.Fatalf("a targeted apply must ask for the derivation attestation, got: %v", err)
+	}
+	full := []string{"--db", unreachableDSN, "--redaction-key", args[3], "--apply", "--i-have-quiesced-derivation"}
+	if err := run(full, &out, &errBuf); err == nil || !strings.Contains(err.Error(), "--i-have-quiesced-the-hub") {
+		t.Fatalf("the derivation attestation must not open a full apply, got: %v", err)
+	}
 
 	dsn := newPGDSN(t)
-	t.Setenv("MEMOIRE_REDACT_DERIVED_APPLY", "yes")
 	args[1] = dsn
+	args = append(args, "--i-have-quiesced-derivation")
 	if err := run(args, &out, &errBuf); err != nil {
 		t.Fatalf("targeted postgres apply: %v (stderr: %s)", err, errBuf.String())
 	}

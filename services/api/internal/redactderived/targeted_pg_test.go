@@ -169,6 +169,56 @@ func TestPGTargetedBesideALiveHub(t *testing.T) {
 	}
 }
 
+// What the attestation is for, and what happens without it: a derivation that
+// read the old text inserts its observation, and a review quotes it, while the
+// run holds its rows. The run must not report success; the next one finishes.
+func TestPGTargetedReportsWhatADerivationInserted(t *testing.T) {
+	dsn, pg, ids := newTargetedPG(t)
+	dropLinkedValues(t, pg)
+	const lateObs = 399
+	afterTargetedScan = func(table string) {
+		if table != "observations" {
+			return
+		}
+		value := redacttest.V8Shapes()[0].Value
+		for _, q := range []string{
+			fmt.Sprintf(`INSERT INTO observations(id, project, session_id, kind, text, occurred_at_epoch, created_at_epoch, meta_json, provenance, content_hash)
+				VALUES (%d, 'memoire', 's1', 'fact', 'late %s', 100, 100, '{}', 'inferred', 'late')`, lateObs, value),
+			fmt.Sprintf(`INSERT INTO observation_source_events(observation_id, event_id, created_at_epoch) VALUES (%d, %d, 100)`, lateObs, ids[0]),
+			fmt.Sprintf(`INSERT INTO observation_review_log(observation_id, from_state, to_state, actor, reason_text, occurred_at_epoch)
+				VALUES (%d, 'proposed', 'accepted', 'local', 'quotes %s', 100)`, lateObs, value),
+		} {
+			if _, err := pg.Exec(q); err != nil {
+				t.Errorf("insert during the run: %v", err)
+			}
+		}
+	}
+	defer func() { afterTargetedScan = func(string) {} }()
+	opts := Options{DBPath: dsn, RedactionKeyPath: keyPath(t), Apply: true, EventIDs: ids}
+	r, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := r.Selection.Incomplete()
+	if r.Selection.StillReadable["observations"] != 1 || len(r.Selection.StillReadable) != 1 || !strings.Contains(why, "1 row(s) of observations") {
+		t.Fatalf("still_readable = %v, Incomplete() = %q: the late observation is not reported", r.Selection.StillReadable, why)
+	}
+	if !strings.Contains(why, "observation_review_log") {
+		t.Fatalf("Incomplete() = %q: the late review is not reported", why)
+	}
+
+	afterTargetedScan = func(string) {}
+	if _, err := pg.Exec("DELETE FROM observation_review_log"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = Run(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if r.TotalChanged != 1 || r.Selection.Incomplete() != "" {
+		t.Fatalf("second run: total_changed = %d, Incomplete() = %q, want 1 and nothing", r.TotalChanged, r.Selection.Incomplete())
+	}
+}
+
 // One transaction: a failure on the observations leaves the events as they were.
 func TestPGTargetedApplyIsAtomic(t *testing.T) {
 	dsn, pg, ids := newTargetedPG(t)

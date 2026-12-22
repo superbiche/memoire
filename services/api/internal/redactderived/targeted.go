@@ -23,8 +23,11 @@ package redactderived
 //     run back; the operator runs it again.
 //
 // What the locks do not cover: an observation inserted by a derivation that
-// had already read the old text. It is a new row, absent from the selection;
-// a second run finds it.
+// had already read the old text. No lock can: the text is in that process.
+// So the command wants an attestation that no derivation is running, and an
+// apply ends with a check on a fresh snapshot: the links are resolved again,
+// and any selected row the ruleset would still change is counted in
+// Selection.StillReadable, which makes the run incomplete.
 //
 // SQLite keeps its single IMMEDIATE transaction and the quiesce guard.
 
@@ -33,6 +36,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,6 +60,10 @@ type Selection struct {
 	// derived from the selection, its linked rows and how many of them the
 	// ruleset would change. A targeted run never rewrites them.
 	LinkedNotRewritten map[string]TableReport `json:"linked_not_rewritten"`
+	// StillReadable counts, by table, the events and linked observations the
+	// ruleset would still change once an apply has committed. Empty when the
+	// apply covered them all; absent from a dry-run.
+	StillReadable map[string]int `json:"still_readable,omitempty"`
 }
 
 // UnredactableRow names a row the scrub refused, never its content.
@@ -67,7 +75,8 @@ type UnredactableRow struct {
 }
 
 // Incomplete says why a targeted run did not cover all it was asked to, or
-// returns "" when it did.
+// leaves text derived from the selection readable, or returns "" when neither
+// holds. A dry-run answers for the apply it describes.
 func (s *Selection) Incomplete() string {
 	if s == nil {
 		return ""
@@ -78,6 +87,14 @@ func (s *Selection) Incomplete() string {
 	}
 	if len(s.UnredactableRows) > 0 {
 		why = append(why, fmt.Sprintf("%d row(s) could not be redacted and were left as they are (selection.unredactable_rows)", len(s.UnredactableRows)))
+	}
+	for _, table := range slices.Sorted(maps.Keys(s.StillReadable)) {
+		why = append(why, fmt.Sprintf("%d row(s) of %s appeared or changed during the run and still hold a value the ruleset masks: run it again", s.StillReadable[table], table))
+	}
+	for _, table := range slices.Sorted(maps.Keys(s.LinkedNotRewritten)) {
+		if n := s.LinkedNotRewritten[table].RowsChanged; n > 0 {
+			why = append(why, fmt.Sprintf("%d linked row(s) of %s hold a value the ruleset masks, and this mode does not rewrite that table (selection.linked_not_rewritten)", n, table))
+		}
 	}
 	return strings.Join(why, "; ")
 }
@@ -174,16 +191,8 @@ func runTargeted(ctx context.Context, c *store, redactor *redact.Redactor, opts 
 		if err := sel.resolve(ctx, ex); err != nil {
 			return err
 		}
-		for _, t := range targets {
-			if t.linked == nil {
-				continue
-			}
-			where := t.linked(idList(sel.EventIDs), idList(sel.ObservationIDs))
-			tr, _, _, err := scanTable(ctx, ex, redactor, t, scope{tail: " WHERE " + where, unredactable: &sel.UnredactableRows})
-			if err != nil {
-				return fmt.Errorf("scan linked %s: %w", t.table, err)
-			}
-			sel.LinkedNotRewritten[t.table] = tr
+		if err := sel.scanLinked(ctx, ex, redactor, &sel.UnredactableRows); err != nil {
+			return err
 		}
 		if opts.Apply {
 			return nil
@@ -194,7 +203,7 @@ func runTargeted(ctx context.Context, c *store, redactor *redact.Redactor, opts 
 		return err
 	}
 
-	return c.inTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ex executor) error {
+	err = c.inTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ex executor) error {
 		if c.pg() {
 			if _, err := ex.ExecContext(ctx, "SET LOCAL lock_timeout = '"+targetedLockTimeout+"'"); err != nil {
 				return fmt.Errorf("set lock_timeout: %w", err)
@@ -202,6 +211,66 @@ func runTargeted(ctx context.Context, c *store, redactor *redact.Redactor, opts 
 		}
 		return sel.redact(ctx, c, ex, redactor, true, report)
 	})
+	if err != nil {
+		return err
+	}
+	return c.inTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(ex executor) error {
+		return sel.check(ctx, ex, redactor)
+	})
+}
+
+// scanLinked fills LinkedNotRewritten from the links resolve found.
+func (s *Selection) scanLinked(ctx context.Context, ex executor, redactor *redact.Redactor, unredactable *[]UnredactableRow) error {
+	for _, t := range targets {
+		if t.linked == nil {
+			continue
+		}
+		where := t.linked(idList(s.EventIDs), idList(s.ObservationIDs))
+		tr, _, _, err := scanTable(ctx, ex, redactor, t, scope{tail: " WHERE " + where, unredactable: unredactable})
+		if err != nil {
+			return fmt.Errorf("scan linked %s: %w", t.table, err)
+		}
+		s.LinkedNotRewritten[t.table] = tr
+	}
+	return nil
+}
+
+// check looks at the selection again after an apply: it fills StillReadable
+// and brings LinkedNotRewritten up to date. Rows that cannot be redacted are
+// already in UnredactableRows, unless they came during the run: those count
+// as still readable.
+func (s *Selection) check(ctx context.Context, ex executor, redactor *redact.Redactor) error {
+	if err := s.resolve(ctx, ex); err != nil {
+		return err
+	}
+	var refused []UnredactableRow
+	for _, t := range targets {
+		if t.linked != nil {
+			continue
+		}
+		ids := s.EventIDs
+		if t.table == "observations" {
+			ids = s.ObservationIDs
+		}
+		seen := len(refused)
+		tr, _, _, err := scanTable(ctx, ex, redactor, t, scope{tail: " WHERE id IN (" + idList(ids) + ")", unredactable: &refused})
+		if err != nil {
+			return fmt.Errorf("check %s: %w", t.table, err)
+		}
+		left := tr.RowsChanged
+		for _, row := range refused[seen:] {
+			if !slices.Contains(s.UnredactableRows, row) {
+				left++
+			}
+		}
+		if left > 0 {
+			if s.StillReadable == nil {
+				s.StillReadable = map[string]int{}
+			}
+			s.StillReadable[t.table] = left
+		}
+	}
+	return s.scanLinked(ctx, ex, redactor, &refused)
 }
 
 // redact covers the selected events, then the observations linked to them.
