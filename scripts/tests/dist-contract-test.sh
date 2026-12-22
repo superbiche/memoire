@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 set -euo pipefail
 
@@ -131,7 +131,7 @@ MEMOIRE_PI_EXTENSION_PATH="$DIST/scripts/pi-extension/memoire.js" \
   node "$ROOT/scripts/tests/pi-extension-test.mjs" >/dev/null \
   || fail "extracted Pi extension failed its behavioral suite"
 
-head -3 "$DIST/scripts/memoire-capture-claude.sh" | grep -q "SPDX-License-Identifier: AGPL-3.0-only" \
+head -3 "$DIST/scripts/memoire-capture-claude.sh" | grep -q "SPDX-License-Identifier: MIT" \
   || fail "shipped script lost its SPDX header"
 "$DIST/memoire-bootstrap.sh" check >/dev/null \
   || fail "bootstrap check failed on extracted layout"

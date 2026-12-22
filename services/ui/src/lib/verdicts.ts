@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Michel Tomas
 
 // Shared verdict availability — one truth for every review surface (harmony

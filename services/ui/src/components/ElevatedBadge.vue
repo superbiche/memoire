@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: AGPL-3.0-only
+<!-- SPDX-License-Identifier: MIT
      Copyright (C) 2026 Michel Tomas -->
 <!-- Quiet marker for can_instruct=1 observations: elevated by the operator,
      riding the operating-notes block of every session for their project.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Michel Tomas
 
 // memoire-purge — hard purge (liaison:D97 decision 4, memoire:D147 slice 1;

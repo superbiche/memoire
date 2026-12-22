@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 -- Copyright (C) 2026 Michel Tomas
 
 -- schema-pg/0003_run_snapshot_watermark.sql — PostgreSQL twin of

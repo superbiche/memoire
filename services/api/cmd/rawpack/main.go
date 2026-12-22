@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Michel Tomas
 
 // memoire-raw-pack — raw/ cold-archive compaction (liaison:D97 decision 2;

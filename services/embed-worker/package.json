@@ -2,7 +2,7 @@
   "name": "memoire-embed-worker",
   "version": "0.1.0",
   "private": true,
-  "license": "AGPL-3.0-only",
+  "license": "MIT",
   "description": "Memoire embed worker (D218 vector lane): freshness sweep + query-embed service, MiniLM q8 via @huggingface/transformers",
   "type": "module",
   "scripts": {

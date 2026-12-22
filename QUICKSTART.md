@@ -8,7 +8,7 @@ separate system. This quickstart covers the standalone path only: one machine,
 SQLite, no external services. Chapter 4 of the Great Book (`docs/great-book/`)
 covers PostgreSQL and the hub shape.
 
-License: AGPL-3.0-only (see `LICENSE`).
+License: MIT (see `LICENSE`).
 
 Runtime prerequisites (Linux): `curl`, `jq`, `sha256sum`, GNU `find`, `timeout`.
 The capture hooks are fail-open, so a missing tool means silent non-capture;

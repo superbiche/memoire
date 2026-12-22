@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Michel Tomas
 
 // memoire-capture-pi.mjs — host-side sweep of Pi sessions (store-sweep lane, like OpenCode's).

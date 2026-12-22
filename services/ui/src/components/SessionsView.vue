@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: AGPL-3.0-only
+<!-- SPDX-License-Identifier: MIT
      Copyright (C) 2026 Michel Tomas -->
 <script setup lang="ts">
 // Slice E (memoire:D146, E3): one page = one session's story, read

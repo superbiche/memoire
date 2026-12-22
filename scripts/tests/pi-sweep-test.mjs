@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Michel Tomas
 
 // pi-sweep-test.mjs — the host-side Pi sweep (scripts/memoire-capture-pi.mjs).

@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 -- Copyright (C) 2026 Michel Tomas
 
 -- Phase 3 sketch. Not applied by v0.1.

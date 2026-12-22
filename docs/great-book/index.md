@@ -64,8 +64,8 @@ code, this book, the punch-list of known gaps, and the quickstart, with a
 signed distribution tarball and a bootstrap script, and honest read surfaces.
 This edition describes the tree as it stood on the date above.
 
-Memoire is licensed AGPL-3.0-only (D180); the `LICENSE` file and per-file SPDX
-headers are in the tree.
+Memoire is licensed MIT; the `LICENSE` file and per-file SPDX headers are in the
+tree. Commits and tags published before 2026-12-22 stay under AGPL-3.0-only.
 
 ## Chapters
 

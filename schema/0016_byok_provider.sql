@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 -- Copyright (C) 2026 Michel Tomas
 
 -- BYOK provider (memoire:D232 matrix cell, ratified handoff 2026-08-04):

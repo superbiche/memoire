@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 # check-health.sh write-stall: a null last_write_epoch (hub seed not landed) is
 # skipped, a stale one fails, a fresh one passes. curl is a fixture; no network.
