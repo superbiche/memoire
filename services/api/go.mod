@@ -6,7 +6,7 @@ require (
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/klauspost/compress v1.20.2
 	github.com/mattn/go-sqlite3 v1.14.32
-	github.com/superbiche/caviar v0.5.1
+	github.com/superbiche/caviar v0.5.2
 	golang.org/x/text v0.41.0
 )
 
