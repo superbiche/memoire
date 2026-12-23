@@ -230,7 +230,10 @@ operator-present step that produces the detached signature.
 **The license is MIT (operator ruling, 2026-12-22).** The `LICENSE` file and
 per-file SPDX headers are in the tree. The posture was AGPL-3.0-only from the
 2026-07-28 ruling (D180) until that date; commits and tags published before it
-stay under the license they were published with.
+stay under the license they were published with. The binaries that redact
+(`memoire-api`, `memoire-queue`, `memoire-redact-derived`) also contain Caviar,
+which is MIT since v0.5.2: one built with an earlier Caviar carries AGPL-3.0-only
+code.
 
 ## The seam contract set
 

@@ -7,7 +7,7 @@
 // content captured by harness hooks never enters the store.
 //
 // Memoire no longer carries its own implementation. This package forwards to
-// the central Go core, github.com/superbiche/caviar/redact (Caviar v0.5.1,
+// the central Go core, github.com/superbiche/caviar/redact (Caviar v0.5.2,
 // the public module), which implements the rule table redact-v8 and owns the
 // rules, the port tests, the corpus and the performance bounds
 // (~/.agents/shared/contracts/redact-v9.md, Qualification). Memoire checks its

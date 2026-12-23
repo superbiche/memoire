@@ -1353,7 +1353,7 @@ adapters, client-side in hooks) and `POST /v1/events` / `/v1/events/batch`
 Rules-only (`redact-v8`, the shared fleet rule table
 `~/.agents/shared/contracts/redact-v8.md`; no LLM on the write path). The
 implementation is the central Go core Caviar
-(`github.com/superbiche/caviar/redact` v0.5.1, the public module);
+(`github.com/superbiche/caviar/redact` v0.5.2, the public module);
 `services/api/internal/redact` only forwards to it. Caviar owns the port, its
 parity tests, the corpus, the Python oracle and the performance bounds
 (`~/.agents/shared/contracts/redact-v9.md`, Qualification). Memoire's gate

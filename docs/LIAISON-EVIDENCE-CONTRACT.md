@@ -89,7 +89,7 @@ Envelope JSON shape (unchanged from v1; D41 feed shape untouched):
 
 - The contract ruleset is `redact-v8` — the shared fleet rule table
   `~/.agents/shared/contracts/redact-v8.md`, implemented by the central Go
-  core Caviar (`github.com/superbiche/caviar/redact` v0.5.1, the public
+  core Caviar (`github.com/superbiche/caviar/redact` v0.5.2, the public
   module), which `services/api/internal/redact` forwards to (`RulesVersion`).
   The API and the split of qualification work between Caviar and its consumers
   are `redact-v9.md`. Correction 2026-12-22: `redact-v7` → `redact-v8`, five
@@ -163,6 +163,10 @@ Memoire as an exact `go.mod` bump forwarded by `services/api/internal/redact`;
 liaison follows the pattern set, never the reverse.
 
 Correction log:
+
+- 2026-12-23 — Caviar v0.5.1 → v0.5.2 (Memoire). Same `redact-v8` table and
+  code; the module is MIT instead of AGPL-3.0-only. Nothing changes for
+  Liaison.
 
 - 2026-12-22 — `redact-v7` → `redact-v8` (Memoire). The rule table gains
   `github-stateless-token`, `gitlab-job-token`, `cloudflare-token`,
