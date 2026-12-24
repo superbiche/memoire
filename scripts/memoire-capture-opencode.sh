@@ -160,15 +160,33 @@ set -uo pipefail
 # written for a primary read. The cursor is written after EVERY batch (<= 500
 # rows, one read) and at every clean stop, never past a row whose queue write
 # failed. Sessions are processed oldest change first. A run stops cleanly at a
-# batch limit on --max-seconds / MEMOIRE_OPENCODE_RUN_BUDGET_S (wall time),
-# MEMOIRE_OPENCODE_MAX_EVENTS (event cap) or SIGTERM/SIGINT/SIGHUP, whether it
-# reached the adapter alone or with its whole process group (the queue writer
-# then aborts its batch and prints the durable prefix; the cursor keeps that
-# prefix): it logs ONE line, exits 0, and the next run resumes at the cursor.
+# batch limit on --max-seconds / MEMOIRE_OPENCODE_RUN_BUDGET_S (wall time, see
+# "Time bound"), MEMOIRE_OPENCODE_MAX_EVENTS (event cap) or SIGTERM/SIGINT/SIGHUP,
+# whether it reached the adapter alone or with its whole process group (the queue
+# writer then aborts its batch and prints the durable prefix; the cursor keeps
+# that prefix): it logs ONE line, exits 0, and the next run resumes at the cursor.
 # A session is not marked done while a row of it is newer than the quiet slack.
 # A poison row (one whose queue write fails every time) is NOT skipped: capture
 # is complete or loud, so its session fails on every run, exit 1, until the
 # operator acts; other sessions are unaffected (the cursor is per session).
+#
+# Time bound
+# ----------
+# The bound must neither stall a run that has work nor let one without work go
+# on. What tells them apart is a STREAM batch: rows read and the position moved.
+# The session-level write that precedes the stream is not one: it is made for
+# every session opened, also when it queues nothing or only the facts event.
+#   * once a stream batch is durable, the run stops when the bound has passed
+#     since its start. Before that the bound does not stop it inside a session,
+#     so a start slower than the whole bound still moves the stream.
+#   * a run with no stream batch yet stops between two sessions, when the bound
+#     has passed since the end of its start-up: it lasts its start-up, the bound
+#     and one session at most.
+#   * such a run has nothing to show for its walk, and the sessions it walked cost
+#     the next run as much. It leaves its place in <cursor directory>/.walk-mark
+#     (a stop on a signal does too) and the next scan starts there, then takes the
+#     sessions before it: work behind many idle sessions is always reached. Any
+#     other run removes the mark. Explicit ids and --dry-run ignore it.
 #
 # Versioned ids
 # -------------
@@ -320,8 +338,8 @@ set -uo pipefail
 # (sessions per selection page, 50), _ROW_CHUNK (rows per batch, at most 500),
 # _READ_BYTES (initial byte budget of one read, 2 MiB, adapting to
 # _READ_TARGET_MS = 200), _READ_TIMEOUT_S (60), _BUSY_MS (5000), _MAX_EVENTS (0 =
-# none), _RUN_BUDGET_S (0 = none; the wall-time bound never fires before the
-# first batch is durable), _TIMING=1 (phase timers in the summary), _SCHEMA
+# none), _RUN_BUDGET_S (0 = none; see "Time bound"),
+# _TIMING=1 (phase timers in the summary), _SCHEMA
 # (auto|v1|v2), _V2_FLOOR_MS (the migration floor, ms; default: derived);
 # OPENCODE_SINCE_S (172800); MEMOIRE_CAPTURE=off|0|false (kill switch);
 # MEMOIRE_PROJECT; MEMOIRE_BACKFILL_GENERATION; MEMOIRE_CAPTURE_CURSOR_DIR;
@@ -1324,7 +1342,6 @@ read_cursor() { # session id; loads the slot of the source in use. A cursor file
 }
 
 CURSOR_FAILED=0
-BATCHES_DONE=0
 write_cursor() { # session id; state in CUR_* and $TURNS_FILE; the other slot is kept as read. tmp + rename.
   [[ "$DRY_RUN" == "1" ]] && return 0
   local f tmp try
@@ -1341,7 +1358,6 @@ write_cursor() { # session id; state in CUR_* and $TURNS_FILE; the other slot is
              + (if $src == "p" then {p: $cur, f: ($other[0] // {})} else {f: $cur, p: ($other[0] // {})} end)
              + {turns: (($turns[0] // {}) | keys), updated_at: $u}' >"$tmp" 2>/dev/null \
        && mv -f "$tmp" "$f" 2>/dev/null; then
-      BATCHES_DONE=$((BATCHES_DONE + 1))
       return 0
     fi
     rm -f "$tmp" 2>/dev/null
@@ -1606,6 +1622,8 @@ SKIPPED_UNCHANGED=0
 DEFERRED_RECENT=0
 STOP_REASON=""
 LEFT=0
+BATCHES_DONE=0     # stream batches: rows read and the position moved, whether or not they gave an event
+WALK_MS="$NOW_MS"  # when the walk over the candidates started (set again by the driver)
 BUDGET="$READ_BYTES"
 WROTE=0
 QUEUE_INTERRUPTED=0
@@ -1613,9 +1631,11 @@ SID="" SESS_DIR="" CHUNK_LIM=0 PROBE_SID=""
 CUT_MS=$(( NOW_MS - QUIET_MS ))
 (( CUT_MS < 0 )) && CUT_MS=0
 
-# The wall-time bound never fires before the first batch is durable: a run
-# always makes progress, whatever the budget or the startup cost.
+# The two halves of the time bound (see "Time bound" in the header): with a
+# stream batch, from the start of the run; with none, from the start of the walk
+# and only between two sessions.
 run_deadline_hit() { (( RUN_BUDGET_S > 0 && BATCHES_DONE > 0 && `now_ms` - START_MS >= RUN_BUDGET_S * 1000 )); }
+walk_deadline_hit() { (( RUN_BUDGET_S > 0 && BATCHES_DONE == 0 && `now_ms` - WALK_MS >= RUN_BUDGET_S * 1000 )); }
 should_stop() { # sets STOP_REASON
   if (( STOP_REQUESTED )); then STOP_REASON=signal; return 0; fi
   if run_deadline_hit; then STOP_REASON=time; return 0; fi
@@ -1660,7 +1680,6 @@ queue_items() {
     jq -c '{project, session_id, event_type, source_event_id, occurred_at,
             payload_bytes: (.payload | tojson | length), text_bytes: ((.text // "") | length)}' "$1"
     WROTE=$total
-    BATCHES_DONE=$((BATCHES_DONE + 1))
     return 0
   fi
   local q0; q0="`now_ms`"
@@ -1674,7 +1693,6 @@ queue_items() {
     log "$SID: queue write failed after $WROTE of $total item(s): `head -c 300 "$WORK_DIR/queue.err" | tr '\n' ' '`"
     return 1
   fi
-  BATCHES_DONE=$((BATCHES_DONE + 1))
   return 0
 }
 
@@ -1928,7 +1946,8 @@ process_session() {
         sess_fail=1; break
       fi
       CUR_MU="$row_mu" CUR_K="$row_k" CUR_IX="$row_ix"
-      write_cursor "$SID" || { (( STOP_REQUESTED )) || { log "$SID: cursor write failed (rows will be re-read next pass; ids are stable)"; sess_fail=1; }; }
+      if write_cursor "$SID"; then BATCHES_DONE=$((BATCHES_DONE + 1))
+      elif (( ! STOP_REQUESTED )); then log "$SID: cursor write failed (rows will be re-read next pass; ids are stable)"; sess_fail=1; fi
     fi
     (( sess_fail )) && break
     (( QUEUE_INTERRUPTED )) && break
@@ -2041,12 +2060,30 @@ if [[ "$SEL_FAILED" == "1" ]]; then
 fi
 
 sort -t$'\t' -k1,1n -k2,2 "$SESSIONS_TSV" >"$WORK_DIR/sessions.sorted" || { scratch_ok || scratch_fail "the candidate list"; }
+# The mark of a run that stopped with no stream batch: "<s0><tab><session id>" of
+# the session it stopped at. The walk starts there and wraps around.
+WALK_MARK=""
+[[ "$EXPLICIT" == "0" && "$DRY_RUN" == "0" ]] && WALK_MARK="$CURSOR_DIR/.walk-mark"
+if [[ -n "$WALK_MARK" && -f "$WALK_MARK" ]]; then
+  IFS=$'\t' read -r mark_s0 mark_sid <"$WALK_MARK"
+  if [[ "$mark_s0" =~ ^[0-9]+$ && "$mark_sid" =~ ^[A-Za-z0-9_.-]{1,100}$ ]]; then
+    awk -F'\t' -v s0="$mark_s0" -v sid="$mark_sid" '
+      $1 + 0 > s0 + 0 || ($1 + 0 == s0 + 0 && ($2 "") >= (sid "")) { print; next }
+      { before[++n] = $0 }
+      END { for (i = 1; i <= n; i++) print before[i] }' "$WORK_DIR/sessions.sorted" >"$WORK_DIR/sessions.walk" \
+      && mv -f "$WORK_DIR/sessions.walk" "$WORK_DIR/sessions.sorted" \
+      || { scratch_ok || scratch_fail "the candidate list"; }
+  fi
+fi
 TOTAL_CAND="`wc -l <"$WORK_DIR/sessions.sorted"`"
 SEEN=0
 SESSION_DONE=0
+WALK_MS="`now_ms`"; [[ "$WALK_MS" =~ ^[0-9]+$ ]] || WALK_MS="$NOW_MS"
 while IFS=$'\t' read -r -u 3 s0 sid tu; do
   SEEN=$((SEEN + 1))
-  if should_stop; then LEFT=$(( TOTAL_CAND - SEEN + 1 )); break; fi
+  # (one session at least, whatever the bound: the mark moves at every run)
+  if (( SEEN > 1 )) && walk_deadline_hit; then STOP_REASON=time; fi
+  if [[ -n "$STOP_REASON" ]] || should_stop; then LEFT=$(( TOTAL_CAND - SEEN + 1 )); break; fi
   # stage 2: the probe of this candidate (counts, newest message, small tables)
   PROBE_SID="$sid"
   read_db "$WORK_DIR/probe.out" probe_sql_g; rc=$?
@@ -2073,6 +2110,14 @@ while IFS=$'\t' read -r -u 3 s0 sid tu; do
   fi
 done 3<"$WORK_DIR/sessions.sorted"
 
+if [[ -n "$WALK_MARK" ]]; then
+  if [[ -n "$STOP_REASON" ]] && (( BATCHES_DONE == 0 && LEFT > 0 )); then
+    { printf '%s\t%s\n' "$s0" "$sid" >"$WALK_MARK.tmp" && mv -f "$WALK_MARK.tmp" "$WALK_MARK"; } 2>/dev/null \
+      || log "cannot write $WALK_MARK: the next run starts again at the oldest change"
+  else
+    rm -f -- "$WALK_MARK" 2>/dev/null
+  fi
+fi
 if [[ -n "$STOP_REASON" ]]; then
   log "stopped cleanly on $STOP_REASON: cursors written, $LEFT session(s) left for the next run; `summary_line`"
 else

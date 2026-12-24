@@ -687,7 +687,8 @@ sum plus 60s. One line per tick to `~/.memoire/log/capture-opencode-tick.log`, e
 ```
 
 `stopped=1` means the adapter reached its time bound (or received a TERM) at a
-batch boundary, wrote its cursors and resumes at the same session on the next tick;
+batch boundary, wrote its cursors and resumes at the same session on the next tick
+(also with `events=0`, when the bound passed over sessions with nothing new);
 `no_database=1` means neither the source nor its fallback exists (a machine without
 OpenCode); `fail="..."` carries the adapter's first failure lines.
 

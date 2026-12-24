@@ -80,6 +80,10 @@ set -uo pipefail
 #   T33  a part the Memoire plugin injected (id prefix prt_memoire_) is read,
 #        advances the cursor and is never queued, nor is it in the turn text;
 #        any other synthetic part is still captured
+#   T34  the time bound neither stalls a run that has work nor lets one without
+#        work go on: a start slower than the whole bound still moves the stream
+#        at every run; a run that queues nothing stops on the bound, and work
+#        behind the sessions it walked is reached by the next runs
 #
 # Manual check on real personal data (NOT run by make test): build a scratch
 # copy of the sessions you may read from the archive of real sessions (open the
@@ -219,7 +223,8 @@ rec_items() { [[ -s "$REC/items.jsonl" ]] && cat "$REC/items.jsonl"; return 0; }
 rec_ids() { rec_items | jq -r '.source_event_id' | LC_ALL=C sort -u; }
 rec_count() { rec_items | wc -l; }
 
-# --- sqlite3 shim: timings, argv, failure injection ---------------------------
+# --- sqlite3 shim: timings, argv, failure injection, delay --------------------
+# SHIM_SLEEP=x: sleep x seconds before every statement that contains SHIM_SLEEP_MATCH
 make_shim() {
   cat >"$SCRATCH/bin/sqlite3-shim" <<SHIM
 #!/usr/bin/env bash
@@ -227,6 +232,7 @@ real="$REAL_SQLITE3"
 log="\${SHIM_LOG:-/dev/null}"
 s=\$(date +%s%3N)
 [[ -n "\${SHIM_SQL_LOG:-}" ]] && printf '%s\\n@@STMT@@\\n' "\${!#}" >>"\$SHIM_SQL_LOG"
+[[ -n "\${SHIM_SLEEP_MATCH:-}" && "\$*" == *"\$SHIM_SLEEP_MATCH"* ]] && sleep "\${SHIM_SLEEP:-0}"
 if [[ -n "\${SHIM_FAIL_MATCH:-}" && "\$*" == *"\$SHIM_FAIL_MATCH"* ]]; then
   n=\$(( \$(cat "\$SHIM_COUNT" 2>/dev/null || echo 0) + 1 )); echo "\$n" >"\$SHIM_COUNT"
   if (( n > \${SHIM_FAIL_AFTER:-0} )); then
@@ -1860,6 +1866,82 @@ oc "$DB" --full >/dev/null 2>"$SCRATCH/t33.err2" || fail "T33: second run failed
 oc "$DB" --verify >/dev/null 2>"$SCRATCH/t33.err3" || fail "T33: verify run failed"
 [[ "$(qcount)" == "$N1" && "$(qids)" == "$IDS1" ]] || fail "T33: a rerun queued something new ($N1 -> $(qcount))"
 pass T33 "$N1 events; 7 injected parts read, none queued; operator prompts and turn text clean; cursors past them; lookalike and harness synthetic parts kept"
+fi
+
+# =============================================================================
+if run_test T34; then
+echo "== T34 the time bound: a start slower than the bound still moves the stream at every run; a run with nothing to queue stops on the bound without hiding the work behind it"
+DB="$SCRATCH/t34.db"; mkdb "$DB"
+T0=$(( NOW_MS - 3 * 3600 * 1000 ))
+ins_session "$DB" s34 /tmp/t34proj $T0 $T0
+{
+  echo "BEGIN;"
+  for i in $(seq 1 60); do
+    t=$(( T0 + i * 1000 ))
+    echo "INSERT INTO message VALUES ('m34-$i', 's34', $t, $t, '{\"role\":\"user\",\"time\":{\"created\":$t}}');"
+    echo "INSERT INTO part VALUES ('p34-$i', 'm34-$i', 's34', $t, $t, '{\"type\":\"text\",\"text\":\"prompt $i é日本\"}');"
+  done
+  echo "COMMIT;"
+} | sqlite3 "$DB"
+stream_ids() { rec_ids | grep -v '^opencode:session:'; }
+new_home t34ref; use_stub
+oc "$DB" --scan >/dev/null 2>&1 || fail "T34: the unbounded reference run failed"
+T34IDS="$(stream_ids)"
+[[ "$(grep -c . <<<"$T34IDS")" == "120" ]] || fail "T34: the reference run must queue the 120 rows of the stream, got $(grep -c . <<<"$T34IDS")"
+# (a) the first statement of a run takes 1.5 s, the bound is 1 s. "touched": the session row also changes
+# before every run, so its facts are queued again: that is a queue write, but not a step of the stream.
+for mode in still touched; do
+  new_home "t34$mode"; use_stub; use_shim
+  OCENV+=(MEMOIRE_OPENCODE_RUN_BUDGET_S=1 MEMOIRE_OPENCODE_ROW_CHUNK=50
+    SHIM_SLEEP_MATCH="FROM sqlite_master WHERE type = 'table'" SHIM_SLEEP=1.5)
+  prev=0; runs=0
+  while :; do
+    runs=$((runs + 1))
+    [[ "$mode" == touched ]] && sqlite3 "$DB" "UPDATE session SET time_updated = $((T0 + runs)) WHERE id = 's34';"
+    oc "$DB" --scan >/dev/null 2>"$SCRATCH/t34.err"; rc=$?
+    [[ "$rc" == "0" ]] || fail "T34: run $runs with a slow start exited $rc ($mode): $(tail -2 "$SCRATCH/t34.err")"
+    now="$(stream_ids | wc -l)"
+    grep -q 'stopped cleanly on time' "$SCRATCH/t34.err" || break
+    (( now > prev )) || fail "T34: run $runs with a start slower than its bound did not move the stream ($prev -> $now, session $mode): $(tail -1 "$SCRATCH/t34.err")"
+    prev="$now"
+  done
+  (( runs >= 3 )) || fail "T34: the bound did not stop the runs with a slow start (only $runs, session $mode)"
+  [[ "$(stream_ids)" == "$T34IDS" ]] || fail "T34: the runs with a slow start did not complete the stream ($now of 120, session $mode)"
+done
+# (b) sessions already captured, one probe of 0.3 s each, a bound of 1 s: nothing to queue. --verify opens
+# every session again (its cursor is written, empty); --scan only sees that they are unchanged.
+DB="$SCRATCH/t34b.db"; mkdb "$DB"
+one_session() { # id time -> the SQL of a session of one message with one text part
+  echo "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES ('$1', 'prj_t', 's', '/tmp/t34proj', 't', '1', $2, $2);"
+  echo "INSERT INTO message VALUES ('m$1', '$1', $2, $2, '{\"role\":\"user\",\"time\":{\"created\":$2}}');"
+  echo "INSERT INTO part VALUES ('p$1', 'm$1', '$1', $2, $2, '{\"type\":\"text\",\"text\":\"é $1\"}');"
+}
+{ echo "BEGIN;"; for i in $(seq 10 21); do one_session "idle$i" $((T0 + i)); done; echo "COMMIT;"; } | sqlite3 "$DB"
+new_home t34idle; use_stub; use_shim
+oc "$DB" --scan >/dev/null 2>&1 || fail "T34: the first capture of the idle sessions failed"
+OCENV+=(MEMOIRE_OPENCODE_RUN_BUDGET_S=1 SHIM_SLEEP_MATCH="SELECT (SELECT count(*) FROM message WHERE session_id" SHIM_SLEEP=0.3)
+n=0
+for walk in --verify --scan; do
+  n=$((n + 1)); n0="$(rec_count)"
+  oc "$DB" $walk >/dev/null 2>"$SCRATCH/t34.err"; rc=$?
+  [[ "$rc" == "0" ]] || fail "T34: a run with nothing to queue exited $rc ($walk): $(tail -2 "$SCRATCH/t34.err")"
+  [[ "$(rec_count)" == "$n0" ]] || fail "T34: the idle sessions were queued again ($walk)"
+  grep -Eq 'stopped cleanly on time: .* [1-9][0-9]* session\(s\) left' "$SCRATCH/t34.err" \
+    || fail "T34: a run with nothing to queue must stop on its bound ($walk): $(tail -1 "$SCRATCH/t34.err")"
+  # work behind the idle sessions: each run walks one of them at least, so 13 runs reach it whatever the load
+  { echo "BEGIN;"; one_session "work$n" $((T0 + 1000 * n)); echo "COMMIT;"; } | sqlite3 "$DB"; runs=0
+  until rec_ids | grep -q "^opencode:part:pwork$n:"; do
+    runs=$((runs + 1))
+    (( runs <= 13 )) || fail "T34: 13 runs did not reach the session with work behind the idle ones ($walk): $(tail -1 "$SCRATCH/t34.err")"
+    oc "$DB" $walk >/dev/null 2>"$SCRATCH/t34.err" || fail "T34: run $runs to the session with work failed ($walk): $(tail -2 "$SCRATCH/t34.err")"
+  done
+done
+# a run that walks every session starts the next one at the oldest change again
+OCENV+=(MEMOIRE_OPENCODE_RUN_BUDGET_S=0)
+oc "$DB" --scan >/dev/null 2>"$SCRATCH/t34.err" && grep -q ': done: ' "$SCRATCH/t34.err" || fail "T34: the unbounded run failed: $(tail -1 "$SCRATCH/t34.err")"
+[[ ! -e "$CURS/.walk-mark" ]] || fail "T34: a complete run must remove the mark of an earlier one"
+[[ "$(rec_count)" == "$(rec_ids | wc -l)" ]] || fail "T34: an id was queued twice across the bounded runs"
+pass T34 "a 1.5 s start under a 1 s bound completes the stream; runs with nothing to queue stop on time and the work behind them is reached"
 fi
 
 # =============================================================================
