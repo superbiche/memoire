@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+
+	"memoire/services/api/internal/db"
 )
 
 // rawCandidate is a single candidate as emitted by the model, after typed
@@ -356,6 +358,10 @@ func validateObservation(c rawCandidate, allowed map[int64]bool) (CandidateObser
 	}
 	if c.Text == "" {
 		return CandidateObservation{}, false, RejectClassValidation, fmt.Errorf("empty text")
+	}
+	// The store refuses such a text, and its error would end the whole run.
+	if err := db.ValidateObservationText(c.Text); err != nil {
+		return CandidateObservation{}, false, RejectClassValidation, err
 	}
 	if c.Confidence == nil {
 		return CandidateObservation{}, false, RejectClassValidation, fmt.Errorf("missing confidence")

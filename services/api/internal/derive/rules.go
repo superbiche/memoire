@@ -493,6 +493,12 @@ func deriveCandidates(events []db.EventRecord) ([]candidateWithEvent, error) {
 			out = append(out, candidateWithEvent{Event: event, CandidateObservation: *resumeCandidate})
 		}
 	}
+	// A rule copies its text from the prompt, which has no length limit. The
+	// event's payload keeps the prompt, so the copy is cut like the event's own
+	// text; the store would refuse it whole and fail the run.
+	for i := range out {
+		out[i].Text = db.BoundSearchText(out[i].Text)
+	}
 	return out, nil
 }
 

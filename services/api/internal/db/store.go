@@ -3059,6 +3059,9 @@ func (s *Store) RewriteObservation(ctx context.Context, id int64, newText, reaso
 	if newText == "" {
 		return ObservationRecord{}, errors.New("rewrite text is required")
 	}
+	if err := ValidateObservationText(newText); err != nil {
+		return ObservationRecord{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ObservationRecord{}, err
@@ -4815,7 +4818,7 @@ func (in DerivedObservationInput) Validate() error {
 	if in.ReviewState != "" && !allowedReviewState(in.ReviewState) {
 		return errors.New("review_state must be one of proposed, accepted, rejected, superseded, soft_deleted")
 	}
-	return nil
+	return ValidateObservationText(in.Text)
 }
 
 func (in EventInput) Validate() error {
@@ -4958,6 +4961,30 @@ func BoundSearchText(text string) string {
 		text = text[:cut] + searchTruncMarker
 	}
 	return text
+}
+
+// ErrObservationText marks an observation text that the store refuses.
+var ErrObservationText = errors.New("observation text refused")
+
+// ValidateObservationText refuses a derived or rewritten observation text that
+// is outside the bounds BoundSearchText holds an event's text to. Such a text
+// is refused, not cut: it is the statement itself, and unlike an event's text
+// no payload keeps the whole of it. Both engines refuse alike, where Postgres
+// alone would fail the insert (NUL, invalid UTF-8, tsvector over its cap). A
+// caller that holds the source elsewhere may pass its text through
+// BoundSearchText first.
+func ValidateObservationText(text string) error {
+	if strings.IndexByte(text, 0) >= 0 {
+		return fmt.Errorf("%w: it contains a NUL", ErrObservationText)
+	}
+	if !utf8.ValidString(text) {
+		return fmt.Errorf("%w: it is not valid UTF-8", ErrObservationText)
+	}
+	if _, over := searchTextCut(text); over {
+		return fmt.Errorf("%w: it is too long (%d bytes; at most %d bytes and %d words)",
+			ErrObservationText, len(text), searchTextMaxBytes, searchTextMaxUnits)
+	}
+	return nil
 }
 
 // searchTextCut returns the byte offset at which text must be cut so that
