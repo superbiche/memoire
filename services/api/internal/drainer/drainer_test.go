@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -313,5 +315,41 @@ func TestReapFailedHonorsTTL(t *testing.T) {
 	drainOff.ReapFailed(context.Background())
 	if _, err := os.Stat(fresh); err != nil {
 		t.Fatalf("disabled reaper must not delete: %v", err)
+	}
+}
+
+// Live ingest stamps a missing received_at with now(); ParseEnvelope leaves
+// it 0 for custody readers (pgshadow.Replay) and changes nothing else.
+func TestNormalizeEnvelopeStampsReceivedAtParseEnvelopeDoesNot(t *testing.T) {
+	const unstamped = `{"schema_version":1,"project":"p","session_id":"s","source_adapter":"http","event_type":"session_end","payload":{}}`
+	before := time.Now().Unix()
+	normalized, err := NormalizeEnvelope([]byte(unstamped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normalized.ReceivedAtEpoch < before || normalized.ReceivedAtEpoch > time.Now().Unix() {
+		t.Fatalf("NormalizeEnvelope received_at = %d, want now", normalized.ReceivedAtEpoch)
+	}
+	parsed, err := ParseEnvelope([]byte(unstamped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.ReceivedAtEpoch != 0 {
+		t.Fatalf("ParseEnvelope received_at = %d, want 0", parsed.ReceivedAtEpoch)
+	}
+	parsed.ReceivedAtEpoch = normalized.ReceivedAtEpoch
+	if !reflect.DeepEqual(parsed, normalized) {
+		t.Fatalf("ParseEnvelope and NormalizeEnvelope differ beyond received_at:\n%+v\n%+v", parsed, normalized)
+	}
+
+	stamped := strings.Replace(unstamped, `"payload"`, `"received_at_epoch":1001,"payload"`, 1)
+	for name, f := range map[string]func([]byte) (db.EventInput, error){"NormalizeEnvelope": NormalizeEnvelope, "ParseEnvelope": ParseEnvelope} {
+		event, err := f([]byte(stamped))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.ReceivedAtEpoch != 1001 {
+			t.Fatalf("%s received_at = %d, want the envelope's 1001", name, event.ReceivedAtEpoch)
+		}
 	}
 }

@@ -240,7 +240,7 @@ func preloadSet(ctx context.Context, pg *sql.DB, query string) (map[string]struc
 }
 
 // Replay drives raw/ custody through the hub-ingest semantics into the
-// shadow: NormalizeEnvelope for identity, IngestText for the search-visible
+// shadow: ParseEnvelope for identity, IngestText for the search-visible
 // text, ON CONFLICT (idempotency_key) DO NOTHING for dedup, and the same
 // raw-observation projection Ingest writes. Idempotent by construction —
 // the standing-shadow delta iteration is just running it again.
@@ -292,28 +292,15 @@ func Replay(ctx context.Context, pg *sql.DB, rawDir string, delta bool) (ReplayS
 		}
 		name := entry.Name
 		stats.Files++
-		event, err := drainer.NormalizeEnvelope(body)
+		event, err := drainer.ParseEnvelope(body)
 		if err != nil {
 			stats.Failed++
 			return nil
 		}
-		occurred, err := event.OccurredEpoch()
+		occurred, received, err := replayEpochs(event, entry.ModTime)
 		if err != nil {
 			stats.Failed++
 			return nil
-		}
-		received := event.ReceivedAtEpoch
-		if received == 0 {
-			// Envelope predates the received_at stamp: the raw file's mtime is
-			// the drainer's copy time — the faithful approximation. A
-			// replay-time now() would shift the event's received_at by the
-			// full corpus age (found live: 1 event in 196,720; smoke envelope
-			// from before the stamp existed).
-			// Packed members carry the flat file's mtime (whole seconds).
-			received = entry.ModTime.Unix()
-			if entry.ModTime.IsZero() {
-				received = time.Now().Unix()
-			}
 		}
 		payload := event.Payload
 		if len(payload) == 0 {
@@ -407,6 +394,34 @@ func Replay(ctx context.Context, pg *sql.DB, rawDir string, delta bool) (ReplayS
 		return nil
 	})
 	return stats, err
+}
+
+// replayEpochs returns the occurred/received epochs of a replayed envelope.
+//
+// An envelope can predate the received_at stamp: the raw file's mtime is the
+// drainer's copy time — the faithful approximation. A replay-time now() would
+// shift the event's received_at by the full corpus age (found live: 1 event
+// in 196,720; smoke envelope from before the stamp existed). Packed members
+// carry the flat file's mtime (whole seconds). now() remains only for an
+// entry without any mtime.
+//
+// An envelope without occurred_at was dated by the live drain as it arrived,
+// so received is the closest epoch left. EventInput.OccurredEpoch would answer
+// now() here, which against an mtime received_at would also read as future
+// clock skew (schema/0012).
+func replayEpochs(event db.EventInput, modTime time.Time) (occurred, received int64, err error) {
+	received = event.ReceivedAtEpoch
+	if received == 0 {
+		received = modTime.Unix()
+		if modTime.IsZero() {
+			received = time.Now().Unix()
+		}
+	}
+	if event.OccurredAtEpoch <= 0 && event.OccurredAt == "" {
+		return received, received, nil
+	}
+	occurred, err = event.OccurredEpoch()
+	return occurred, received, err
 }
 
 // recordProjectRootPG is the Postgres port of store.recordProjectRootTx

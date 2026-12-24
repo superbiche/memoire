@@ -310,7 +310,23 @@ func (d Drainer) copyRaw(src, name string) error {
 // including the source_event_id fallback derivation. Exported so memoire-purge
 // matches raw/queue files by the exact identity ingest would assign them
 // (envelopes from direct HTTP producers may omit source_event_id on disk).
+// An envelope without received_at is stamped with the current time, which is
+// right only while it is being received; a reader of old custody uses
+// ParseEnvelope and picks its own fallback.
 func NormalizeEnvelope(b []byte) (db.EventInput, error) {
+	event, err := ParseEnvelope(b)
+	if err != nil {
+		return db.EventInput{}, err
+	}
+	if event.ReceivedAtEpoch == 0 {
+		event.ReceivedAtEpoch = time.Now().Unix()
+	}
+	return event, nil
+}
+
+// ParseEnvelope is NormalizeEnvelope without the clock: ReceivedAtEpoch stays
+// 0 when the envelope carries no received_at.
+func ParseEnvelope(b []byte) (db.EventInput, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return db.EventInput{}, err
@@ -338,9 +354,6 @@ func NormalizeEnvelope(b []byte) (db.EventInput, error) {
 	event.Payload = payload
 	if len(event.Metadata) > 0 && !json.Valid(event.Metadata) {
 		return db.EventInput{}, errors.New("metadata must be valid JSON")
-	}
-	if event.ReceivedAtEpoch == 0 {
-		event.ReceivedAtEpoch = time.Now().Unix()
 	}
 	if event.SourceEventID == "" {
 		event.SourceEventID = deriveSourceEventID(event)

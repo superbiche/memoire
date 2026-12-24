@@ -59,8 +59,11 @@ func freshDB(t *testing.T, admin string) *sql.DB {
 
 // replayCorpus writes the same raw/ custody into dir: first-write-wins
 // duplicates (the re-POST shape of 2026-10), a same-key/new-session file,
-// an envelope without received_at (mtime fallback), an unparseable file,
+// an envelope without received_at (its file's mtime is preStampMtime), an
+// unparseable file,
 // and files spread over three UTC days plus one still-open day.
+var preStampMtime = time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC)
+
 func replayCorpus(t *testing.T, dir string) {
 	t.Helper()
 	day := func(d string) int64 {
@@ -90,7 +93,7 @@ func replayCorpus(t *testing.T, dir string) {
 		return fmt.Sprintf(`{"schema_version":1,"project":"fixture","session_id":%q,"source_adapter":"codex-cli","source_event_id":%q,"event_type":"codex_item","occurred_at_epoch":%d%s,"payload":{"text":%q},"text":%q}`,
 			session, sourceEventID, occurred, recv, text, text)
 	}
-	mt := time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC)
+	mt := preStampMtime
 	d1, d2, d3, open := day("2026-10-01"), day("2026-10-02"), day("2026-10-03"), day("2026-10-09")
 	write(d1+10, env("s1", "e1", "first write wins", 1000, 1001), mt)
 	write(d1+20, env("s1", "e2", "second event", 1002, 1003), mt)
@@ -106,11 +109,8 @@ func dumpTables(t *testing.T, pg *sql.DB) string {
 	t.Helper()
 	var b strings.Builder
 	for _, q := range []string{
-		// e3 has no received_at: drainer.NormalizeEnvelope stamps now(), so
-		// its value is wall-clock and masked (Replay's mtime fallback is
-		// unreachable for that reason — pre-existing, not a pack effect).
 		`SELECT idempotency_key, session_id, source_event_id, text, occurred_at_epoch,
-		        CASE WHEN source_event_id = 'e3' THEN -1 ELSE received_at_epoch END, payload_json
+		        received_at_epoch, payload_json
 		   FROM events ORDER BY idempotency_key`,
 		`SELECT session_id, project, client, started_at_epoch FROM sessions ORDER BY session_id`,
 		`SELECT session_id, kind, text, occurred_at_epoch, review_state FROM observations ORDER BY session_id, text`,
@@ -179,6 +179,15 @@ func TestReplayPackedEquivalentToFlat(t *testing.T) {
 	flatDump, packDump := dumpTables(t, flatPG), dumpTables(t, packPG)
 	if flatDump != packDump {
 		t.Fatalf("stores differ:\npacked:\n%s\nflat:\n%s", packDump, flatDump)
+	}
+	for name, pg := range map[string]*sql.DB{"flat": flatPG, "packed": packPG} {
+		var received int64
+		if err := pg.QueryRow(`SELECT received_at_epoch FROM events WHERE source_event_id = 'e3'`).Scan(&received); err != nil {
+			t.Fatal(err)
+		}
+		if received != preStampMtime.Unix() {
+			t.Fatalf("%s replay: pre-stamp envelope received_at = %d, want its file's mtime %d", name, received, preStampMtime.Unix())
+		}
 	}
 	if strings.Contains(flatDump, "LATER DUPLICATE") {
 		t.Fatal("first-write-wins broken: the later duplicate replaced the first write")
