@@ -426,6 +426,32 @@ func TestParserAssignsRejectionClasses(t *testing.T) {
 	}
 }
 
+// A text the store would refuse is one rejected candidate, not an error that
+// ends the run: the candidate beside it is kept (Fibery #3199).
+func TestParserRejectsTextTheStoreRefuses(t *testing.T) {
+	req := Request{Events: []db.EventRecord{{ID: 1}}}
+	raw := []byte(`{"schema_version": "1", "observations": [
+	    {"kind": "decision", "text": "` + strings.Repeat("a", 200_000) + `", "confidence": 0.9, "source_event_ids": [1]},
+	    {"kind": "decision", "text": "before\u0000after", "confidence": 0.9, "source_event_ids": [1]},
+	    {"kind": "decision", "text": "kept", "confidence": 0.9, "source_event_ids": [1]}
+	]}`)
+	parsed, err := ParseResponse(raw, req)
+	if err != nil {
+		t.Fatalf("ParseResponse: %v", err)
+	}
+	if len(parsed.Observations) != 1 || parsed.Observations[0].Text != "kept" {
+		t.Fatalf("want the bounded candidate alone, got %d observation(s)", len(parsed.Observations))
+	}
+	if len(parsed.RejectedCandidates) != 2 {
+		t.Fatalf("want 2 rejections, got %d", len(parsed.RejectedCandidates))
+	}
+	for _, rc := range parsed.RejectedCandidates {
+		if rc.Class != RejectClassValidation {
+			t.Fatalf("candidate %d class = %q, want %q", rc.Index, rc.Class, RejectClassValidation)
+		}
+	}
+}
+
 // TestParserMapsSourceEventIDStrings pins the 2026-07-11 operator ruling: a
 // source_event_ids entry that EXACTLY matches an in-window event's
 // source_event_id string is the event's second canonical name and maps to its

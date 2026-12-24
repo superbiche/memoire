@@ -51,8 +51,8 @@ jobs:
       - name: Restart smoke
         run: make restart-smoke
 
-  # The cross-compat judge: engine-pair conformance + pgshadow against the
-  # production-matching ParadeDB image (pg_search BM25). Runs `make test-pg`
+  # The cross-compat judge: every API test, its PostgreSQL legs included, against
+  # the production-matching ParadeDB image (pg_search BM25). Runs `make test-pg`
   # verbatim — same script, image, and extension bootstrap as the local
   # shadow — so CI and the dev twin can never drift. Without this lane the
   # PG legs skip (MEMOIRE_TEST_PG_URL unset) and green CI never actually
@@ -69,7 +69,7 @@ jobs:
           go-version-file: go.work
           cache: false
 
-      - name: Engine-pair conformance (ParadeDB shadow via podman)
+      - name: Go tests with PostgreSQL (ParadeDB shadow via podman)
         run: make test-pg
 
   # Secret-shape scan of the pushed history (L0011): a pinned gitleaks binary,

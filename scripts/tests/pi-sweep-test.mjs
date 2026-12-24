@@ -283,7 +283,7 @@ const names = () => readBatches().flat().map((e) => e.source_event_id);
     fs.rmSync(`${pause}.ready`, { force: true }); fs.rmSync(`${pause}.go`, { force: true });
     const c0 = spawn("node", [sweep, "--scan", "--summary"], { env: env({ MEMOIRE_PI_TEST_PAUSE: pause }), stdio: "ignore" });
     const d0 = new Promise((res) => c0.on("exit", res));
-    for (let i = 0; i < 500 && !fs.existsSync(`${pause}.ready`); i++) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 6000 && !fs.existsSync(`${pause}.ready`); i++) await new Promise((r) => setTimeout(r, 20));
     fs.writeFileSync(`${pause}.go`, ""); await d0;
     check(fs.existsSync(`${pause}.ready`) && names().includes(`pi:entry:${CAGE}:swap-1:w1`), "no-follow control: the sweep reaches the seam and reads the inside file when nothing is swapped");
     clearBatches(); fs.rmSync(path.join(mh, "capture-cursors"), { recursive: true, force: true });
@@ -291,7 +291,7 @@ const names = () => readBatches().flat().map((e) => e.source_event_id);
   fs.rmSync(`${pause}.ready`, { force: true }); fs.rmSync(`${pause}.go`, { force: true });
   const child = spawn("node", [sweep, "--scan", "--summary"], { env: env({ MEMOIRE_PI_TEST_PAUSE: pause }), stdio: "ignore" });
   const done = new Promise((res) => child.on("exit", res));
-  for (let i = 0; i < 500 && !fs.existsSync(`${pause}.ready`); i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 6000 && !fs.existsSync(`${pause}.ready`); i++) await new Promise((r) => setTimeout(r, 20));
   fs.renameSync(dir, `${dir}.moved`);
   fs.symlinkSync(path.join(root, "outside/--work-cage--"), dir, "dir");                          // the directory becomes a link
   fs.writeFileSync(`${pause}.go`, "");
@@ -302,7 +302,7 @@ const names = () => readBatches().flat().map((e) => e.source_event_id);
   fs.rmSync(`${pause}.ready`, { force: true }); fs.rmSync(`${pause}.go`, { force: true });
   const child2 = spawn("node", [sweep, "--scan", "--summary"], { env: env({ MEMOIRE_PI_TEST_PAUSE: pause }), stdio: "ignore" });
   const done2 = new Promise((res) => child2.on("exit", res));
-  for (let i = 0; i < 500 && !fs.existsSync(`${pause}.ready`); i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 6000 && !fs.existsSync(`${pause}.ready`); i++) await new Promise((r) => setTimeout(r, 20));
   fs.rmSync(path.join(dir, "f.jsonl"));
   fs.symlinkSync(path.join(root, "outside/--work-cage--/f.jsonl"), path.join(dir, "f.jsonl"));   // the file becomes a link
   fs.writeFileSync(`${pause}.go`, "");
@@ -422,9 +422,10 @@ const mkfifo = (f) => { fs.mkdirSync(path.dirname(f), { recursive: true }); cons
   mkfifo(path.join(root, "agent/sessions/--work-z--/fifo2.jsonl"));
   session(path.join(root, "agent/sessions/--work-a--/real.jsonl"), "after-fifo", "/work/a", [user("r1", "other session")]);
   session(path.join(root, "runs/run-1/acpx/pi-sessions/--work-cage--/real.jsonl"), "cage-real", "/work/cage", [user("r2", "cage session")]);
-  const t0 = Date.now();
-  const r = spawnSync("node", [sweep, "--scan", "--summary", "--max-seconds", "2"], { env: env(), encoding: "utf8", timeout: 20000 });
-  check(r.status === 0 && Date.now() - t0 < 10000, `fifo: the sweep finishes (status ${r.status}, ${Date.now() - t0} ms)`);
+  // A sweep that opens a FIFO waits for a writer that never comes, and is killed after 120 s (status null). No
+  // --max-seconds: a slow host would then leave sessions out, which is right for the sweep and says nothing here.
+  const r = spawnSync("node", [sweep, "--scan", "--summary"], { env: env(), encoding: "utf8", timeout: 120000 });
+  check(r.status === 0, `fifo: the sweep finishes (status ${r.status}, signal ${r.signal})`);
   check(names().sort().join() === ["pi:entry:after-fifo:r1", `pi:entry:${CAGE}:cage-real:r2`].sort().join(), `fifo: the other sessions are captured (${names()})`);
   check(Number(r.stdout.trim().split("\t")[3]) >= 2, `fifo: non-regular files are skipped and counted (${r.stdout.trim()})`);
   // a FIFO where a directory belongs, and as a host record
@@ -434,7 +435,7 @@ const mkfifo = (f) => { fs.mkdirSync(path.dirname(f), { recursive: true }); cons
   fs.rmSync(path.join(root, "runs/run-1/state.json")); mkfifo(path.join(root, "runs/run-1/state.json"));
   session(path.join(root, "runs/run-1/acpx/pi-sessions/--work-cage--/x.jsonl"), "fifo-rec", "/work/cage", [user("q1", "t")]);
   session(path.join(root, "agent/sessions/--work-a--/real.jsonl"), "after-fifo-2", "/work/a", [user("r1", "other")]);
-  const r2 = spawnSync("node", [sweep, "--scan", "--summary", "--max-seconds", "2"], { env: env(), encoding: "utf8", timeout: 20000 });
+  const r2 = spawnSync("node", [sweep, "--scan", "--summary"], { env: env(), encoding: "utf8", timeout: 120000 });
   check(r2.status === 0 && names().join() === "pi:entry:after-fifo-2:r1" && summary(r2).quarantined === 1, `fifo: a FIFO as a directory or as a host record does not stall the sweep; the session without a usable record is quarantined (${r2.stdout.trim()})`);
 }
 

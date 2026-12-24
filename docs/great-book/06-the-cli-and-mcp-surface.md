@@ -126,7 +126,9 @@ embedded review interface sends it on every call. The session-start injector sen
 it on its two content reads. Everything else, including the MCP server, does not.
 
 Responses to project-filtered reads may carry `identity_alerts` — advisory lines
-about conflicting project roots — which the MCP tools prepend to their output.
+about conflicting project roots — which the MCP tools prepend to their output. A
+scratch copy of a repository (a temporary or cache directory, or a worktree
+directory whose project comes from its `.memoire` file) raises none.
 
 ### Writing
 
@@ -167,7 +169,9 @@ produces the data they serve.
 - `GET /v1/embeddings/missing`, `PUT /v1/embeddings`, `GET /v1/embeddings/freshness`
   (`admin`) — the embedding worker's seam.
 - `GET /v1/credentials` and `POST /v1/credentials/{id}/revoke` (`admin`) —
-  credential inventory and revocation. These are live, not retired.
+  credential inventory and revocation. These are live, not retired. The inventory
+  leaves revoked rows out and counts them in `revoked_hidden`;
+  `include_revoked=1` returns them.
 
 `GET /ui/` serves the embedded review single-page app. The shell itself is
 auth-exempt because it is static; every `/v1` call the app makes carries the
@@ -358,7 +362,7 @@ small aggregate time budget, after which the remaining reads are skipped.
 The remaining scripts are operational: `memoire-snapshot.sh` and `backup.sh`
 (chapter 4), `check-health.sh` (threshold checks over `/v1/health`),
 `memoire-capture-health.sh` (the client's stuck-queue alarm), `memoire-coverage.py`
-(the lane validator), `memoire-resolve-project.sh` and `memoire-project-move.sh`
+(the lane validator) and its timer installer `coverage-timer.sh`, `memoire-resolve-project.sh` and `memoire-project-move.sh`
 (identity), `token-rotate.sh`, `smoke.sh`, `seed.sh`, and the quadlet and
 pg-shadow helpers. The derive sweep scripts remain in the operations image,
 unscheduled.

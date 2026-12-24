@@ -4,9 +4,9 @@
 """memoire-coverage — Memoire's harness-parity validator.
 
 Computes, from registry/capture-lanes.json and the LIVE machine, which capture
-lane actually serves each fleet harness (liaison HARNESS-PARITY.md § 2-3) and
-publishes the result as an owner coverage file Liaison's `harness.parity` row
-reads: ~/.agents/coverage/memoire.json (schema liaison-coverage/1), carrying
+lane actually serves each fleet harness (liaison HARNESS-PARITY.md § 2-3). With
+`--publish` the result becomes the owner coverage file Liaison's `harness.parity`
+row reads: ~/.agents/coverage/memoire.json (schema liaison-coverage/1), carrying
 producer identity (project, commit, host), generated_at, the sha256 of the
 inventory it was computed against, and one disposition per route:
 
@@ -16,8 +16,13 @@ inventory it was computed against, and one disposition per route:
 
 Nothing here is authored: every `wired` is observed (timer active, env flag on,
 script executable, hook present, extension byte-equal, exclusion file readable).
-Exit 0 after writing; `--strict` exits 1 when any gap remains; `--print` shows
-the table. No model, no network, no secrets.
+`--strict` exits 1 when any gap remains; `--print` shows the table. No model, no
+network, no secrets.
+
+Nothing is written without `--publish`: the file describes one host, and only the
+timer of that host (scripts/coverage-timer.sh) or a person asks for it. It is
+never written where git would report the change (exit 2): a checkout that follows
+its remote stops on a local change, so the file must be ignored there.
 
 Environment: MEMOIRE_HARNESS_INVENTORY (default ~/.agents/harnesses.json),
 MEMOIRE_CAPTURE_LANES (default <repo>/registry/capture-lanes.json),
@@ -295,11 +300,34 @@ def producer() -> dict:
     return {"project": "memoire", "commit": commit, "host": os.environ.get("HOSTNAME") or socket.gethostname()}
 
 
+def git_would_report(path: Path) -> str | None:
+    """Why git would report a change of `path`, or None: git ignores it, or no work tree holds it."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"LC_ALL": "C"}
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(path.parent), *args], capture_output=True, text=True, timeout=10, env=env)
+
+    try:
+        inside = git("rev-parse", "--is-inside-work-tree")
+        if inside.returncode != 0:
+            return None if "not a git repository" in inside.stderr else f"git cannot tell: {inside.stderr.strip()}"
+        if inside.stdout.strip() != "true" or git("check-ignore", "-q", "--", path.name).returncode == 0:
+            return None
+        tracked = git("ls-files", "--error-unmatch", "--", path.name).returncode == 0
+    except FileNotFoundError:
+        return None  # no git, so no checkout that follows a remote
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"git cannot tell: {exc}"
+    return "git tracks it" if tracked else "git does not ignore it"
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="publish Memoire's capture coverage per harness")
+    parser = argparse.ArgumentParser(description="compute Memoire's capture coverage per harness")
     parser.add_argument("--strict", action="store_true", help="exit 1 when any gap remains")
     parser.add_argument("--print", action="store_true", help="print the table")
-    parser.add_argument("--no-write", action="store_true", help="compute only")
+    write = parser.add_mutually_exclusive_group()
+    write.add_argument("--publish", action="store_true", help="write the coverage file Liaison reads")
+    write.add_argument("--no-write", action="store_true", help="compute only (the default)")
     args = parser.parse_args(argv)
 
     inventory_path = env_path("MEMOIRE_HARNESS_INVENTORY", "~/.agents/harnesses.json")
@@ -324,8 +352,13 @@ def main(argv: list[str] | None = None) -> int:
     }
     gaps = [(hid, route, cell["detail"]) for hid, routes in table.items()
             for route, cell in routes.items() if cell["disposition"] == "gap"]
-    if not args.no_write:
+    if args.publish:
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        reason = git_would_report(out_path)
+        if reason:
+            print(f"memoire-coverage: {out_path} not written: {reason}. It is generated on each host: in that "
+                  f"repository, stop tracking it (git rm --cached) and ignore {out_path.parent.name}/.", file=sys.stderr)
+            return 2
         tmp = out_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, out_path)
@@ -335,7 +368,9 @@ def main(argv: list[str] | None = None) -> int:
                 mark = {"wired": "ok ", "n/a": "n/a", "gap": "GAP"}[cell["disposition"]]
                 print(f"{mark} {hid:<12} {route:<18} {cell['detail']}")
         print(f"{sum(len(r) for r in table.values())} route(s), {len(gaps)} gap(s)"
-              + ("" if args.no_write else f"; written {out_path}"))
+              + (f"; written {out_path}" if args.publish else ""))
+    if not (args.publish or args.no_write or args.print or args.strict):
+        print(f"nothing written: --publish writes {out_path}, --print shows the table")
     return 1 if (args.strict and gaps) else 0
 
 

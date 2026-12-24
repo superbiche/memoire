@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"memoire/services/api/internal/db"
@@ -239,6 +240,24 @@ func TestRuleR004ResumePrompt(t *testing.T) {
 	second := runRulesForSession(t, store, Window{Project: "memoire-test", SessionID: "session-r004"})
 	if !second.FullyCovered {
 		t.Fatalf("second rules run must skip fully_covered (manifest coverage), got %+v", second.Run)
+	}
+}
+
+// A prompt has no length limit and an observation text has one: the rule keeps
+// what fits instead of failing the run (Fibery #3199).
+func TestRuleTextIsCutToTheStoreBound(t *testing.T) {
+	_, store := openTestStore(t)
+	defer store.Close()
+	ingestPromptEvent(t, store, "session-long", "prompt-long", 400,
+		"Resume Memoire in `/home/user/projects/memoire`: "+strings.Repeat("long ", 60_000))
+
+	run := runRulesForSession(t, store, Window{Project: "memoire-test", SessionID: "session-long"})
+	if len(run.Applied) != 1 {
+		t.Fatalf("want the resume task, got %d observation(s)", len(run.Applied))
+	}
+	text := run.Applied[0].Text
+	if !strings.HasPrefix(text, "Resume Memoire in ") || !strings.HasSuffix(text, " [truncated]") {
+		t.Fatalf("want the prompt cut with a mark, got %d bytes", len(text))
 	}
 }
 

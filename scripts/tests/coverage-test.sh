@@ -7,7 +7,8 @@ set -uo pipefail
 # file for liaison's harness.parity row (HARNESS-PARITY.md § 3): every `wired`
 # comes from a live prerequisite, the file carries producer identity and the
 # inventory hash, and a missing prerequisite is a named gap. Offline: a fake
-# home, a stub systemctl, fixture registries.
+# home, a stub systemctl, fixture registries. Who writes the file, and where:
+# coverage-publish-test.sh.
 #
 #   wired      timer active + flag on + scripts executable -> wired
 #   flag-off   the env flag off -> gap naming the flag
@@ -92,7 +93,7 @@ run() { # VAR=value assignments and --flags, in any order
     MEMOIRE_SYSTEMCTL="$WORK/bin/systemctl" SYSTEMCTL_ACTIVE="$ALL_TIMERS" MEMOIRE_QUEUE_BIN="$WORK/bin/memoire-queue" \
     SYSTEMCTL_EXEC_memoire_capture_tick_service="$EXEC_TICK" SYSTEMCTL_EXEC_memoire_capture_codex_tick_service="$EXEC_CODEX" \
     SYSTEMCTL_EXEC_memoire_capture_acpx_tick_service="$EXEC_ACPX" "${assigns[@]}" \
-    python3 "$COVERAGE" --print "${flags[@]}" >"$WORK/stdout" 2>"$WORK/stderr"
+    python3 "$COVERAGE" --print --publish "${flags[@]}" >"$WORK/stdout" 2>"$WORK/stderr"
   RC=$?
 }
 cell() { # harness route field

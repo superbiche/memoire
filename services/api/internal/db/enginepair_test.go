@@ -805,8 +805,8 @@ func runConformanceBattery(t *testing.T, store *Store) {
 		}
 	}
 	identIngest(0, "/home/u/dev/ident", "memoire-file")
-	identIngest(1, "/tmp/elsewhere/ident", "basename")
-	identIngest(2, "/tmp/elsewhere/ident", "basename")
+	identIngest(1, "/home/u/elsewhere/ident", "basename")
+	identIngest(2, "/home/u/elsewhere/ident", "basename")
 	identAlerts, err := store.ListProjectIdentityAlerts(ctx, identProject)
 	if err != nil {
 		t.Fatalf("list identity alerts: %v", err)
@@ -815,7 +815,7 @@ func runConformanceBattery(t *testing.T, store *Store) {
 		t.Fatalf("identity alert upsert: want 1 alert with event_count=2 known_root=/home/u/dev/ident, got %+v", identAlerts)
 	}
 	// Registry-sourced join clears the alert on both engines.
-	identIngest(3, "/tmp/elsewhere/ident", "registry")
+	identIngest(3, "/home/u/elsewhere/ident", "registry")
 	if cleared, err := store.ListProjectIdentityAlerts(ctx, identProject); err != nil || len(cleared) != 0 {
 		t.Fatalf("registry join must clear the alert: %+v err %v", cleared, err)
 	}

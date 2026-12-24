@@ -121,7 +121,9 @@ JSON
 
 # Failure-injecting queue wrapper. FAILQ_RE: fail at the first event whose
 # source_event_id matches (the events before it are written, as the real
-# batch writer does); FAILQ_SLEEP: seconds to sleep per call; FAILQ_HOLD (a path)
+# batch writer does); FAILQ_SLEEP: seconds to sleep per call; FAILQ_CLOCK (a path):
+# the call adds a line there and moves the adapter's clock by 1 s ($WORK/clock.env,
+# the adapter's BASH_ENV: a clock that stands still otherwise); FAILQ_HOLD (a path)
 # with FAILQ_HOLD_RE: the call whose batch holds a matching source_event_id writes
 # FAILQ_HOLD.at, then waits until FAILQ_HOLD exists (300 s at most, and never past
 # the scratch directory). Handles both the batch input and the per-event flags, so
@@ -138,6 +140,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   esac
 done
 [[ -n "${FAILQ_SLEEP:-}" ]] && sleep "$FAILQ_SLEEP"
+[[ -n "${FAILQ_CLOCK:-}" ]] && { echo write >> "$FAILQ_CLOCK"; kill -USR1 "$CLOCK_PID"; }
 if [[ -n "${FAILQ_HOLD:-}" ]] && { [[ -n "$single" && "$single" =~ $FAILQ_HOLD_RE ]] \
      || { [[ -n "$batch" ]] && jq -r '.source_event_id' "$batch" | grep -Eq -- "$FAILQ_HOLD_RE"; }; }; then
   : > "$FAILQ_HOLD.at"
@@ -173,6 +176,12 @@ fi
 exec "$real" "${args[@]}"
 STUB
 chmod +x "$WORK/bin/failq"
+cat > "$WORK/clock.env" <<'CLOCK'
+case "$0" in *memoire-capture-codex-rollout.sh)
+  export CLOCK_PID=$$; clock=$EPOCHSECONDS; unset EPOCHSECONDS; EPOCHSECONDS=$clock
+  trap 'EPOCHSECONDS=$((EPOCHSECONDS + 1)) SIGNALS=$((SIGNALS + 1))' USR1 ;;   # (SIGNALS: see await in the adapter)
+esac
+CLOCK
 
 # ---- helpers ---------------------------------------------------------------------
 # (qset and turns drop payload.rollout_file: it carries the path of the file
@@ -662,20 +671,20 @@ t_bound() {
   d="$(mkenv bound)"; f="$d/ss/rollout-big.jsonl"; gen_records th-bound 600 > "$f"
   ref="$(fullpass_set "$f")"
   local total; total="$(wc -l < "$f")"
-  local started ended
-  started=$SECONDS
-  QBO="$WORK/bin/failq" XE="FAILQ_SLEEP=0.4 MEMOIRE_CODEX_BATCH_RECORDS=40" runad "$d" --tail --max-seconds 2 "$f" >"$d/o1" 2>"$d/e1"
+  # A queue write takes 1 s on the adapter's clock, and nothing else takes any: a bound of 2 s is
+  # reached after two chunks, however long they take on this host.
+  local clock="BASH_ENV=$WORK/clock.env FAILQ_CLOCK=$d/writes"
+  QBO="$WORK/bin/failq" XE="$clock MEMOIRE_CODEX_BATCH_RECORDS=40" runad "$d" --tail --max-seconds 2 "$f" >"$d/o1" 2>"$d/e1"
   rc=$?
-  ended=$SECONDS
   line="$(cursor_line "$d")"
   [[ $rc == 0 ]] || fail "bounds: a run that reaches its time bound must exit 0 (rc=$rc)"
   [[ -n "$line" ]] && (( line > 0 && line < total )) || fail "bounds: after a bounded run the cursor must sit inside the file (line='$line' of $total)"
   grep -Eq "line $line, [0-9]+ lines left" "$d/e1" || fail "bounds: the stop must log the file, the line reached and the lines left: $(tail -3 "$d/e1")"
-  (( ended - started <= 8 )) || fail "bounds: the bounded run took $((ended - started)) s"
+  [[ "$(grep -c . "$d/writes")" == 2 ]] || fail "bounds: the run must stop at the first chunk boundary past its bound, after 2 queue writes (got $(grep -c . "$d/writes"))"
   prev="${line:-0}"
   while (( runs < 40 )); do
     runs=$((runs + 1))
-    QBO="$WORK/bin/failq" XE="FAILQ_SLEEP=0.05 MEMOIRE_CODEX_BATCH_RECORDS=40" runad "$d" --tail --max-seconds 1 "$f" >/dev/null 2>&1
+    QBO="$WORK/bin/failq" XE="$clock MEMOIRE_CODEX_BATCH_RECORDS=40" runad "$d" --tail --max-seconds 1 "$f" >/dev/null 2>&1
     line="$(cursor_line "$d")"
     [[ -n "$line" ]] && (( line >= prev )) || { fail "bounds: the cursor went backwards ($prev -> $line)"; break; }
     (( line >= total )) && break

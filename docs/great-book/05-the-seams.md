@@ -162,6 +162,13 @@ from old home directories into their current project; and if all of that fails,
 the directory basename is used. A linked git worktree attributes as its main
 checkout (D164).
 
+Because the `.memoire` file travels with every copy of a repository, one project
+can legitimately be seen at several paths. The store records the roots it sees and
+raises an advisory alert when a project appears at a second one, since that is what
+a moved or mistaken repository looks like. Copies are left out of that comparison:
+anything under a temporary or cache directory, and a directory under `worktrees`
+whose project came from its `.memoire` file.
+
 Two details of that chain encode real lessons. First, **the fallback never
 fails** — capture must never break because identity was ambiguous, so an
 unrecognized directory captures under its basename rather than being dropped.
@@ -176,9 +183,11 @@ Memoire's relationship with agent harnesses is also a seam, and it is the one mo
 likely to matter to you, because it determines whether your tools are covered.
 Memoire declares, in a small registry, which capture lane serves each harness it
 knows about, and a validator checks every declared lane against the live machine —
-timer active, hook present and executable, extension byte-equal to its source —
-and publishes a coverage file that Liaison's parity check reads. A route is
-either observed to work or reported as a gap; nothing in that file is authored.
+timer active, hook present and executable, extension byte-equal to its source.
+An hourly timer on each host publishes the result as a coverage file that
+Liaison's parity check reads; the file describes that host only, so it is never
+committed. A route is either observed to work or reported as a gap; nothing in
+that file is authored.
 
 The lanes today:
 

@@ -207,7 +207,8 @@ const (
 	// field had the wrong JSON type.
 	RejectClassMalformed = "malformed_candidate"
 	// RejectClassValidation: semantic validation failed (bad kind, empty text,
-	// missing/out-of-range confidence, disallowed provenance).
+	// text the store refuses, missing/out-of-range confidence, disallowed
+	// provenance).
 	RejectClassValidation = "validation"
 	// RejectClassUngrounded: source_event_ids empty or referencing ids outside
 	// the input window.
