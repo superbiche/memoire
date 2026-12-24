@@ -14,6 +14,12 @@ inventory it was computed against, and one disposition per route:
   n/a       declared with a reason (a harness with no native session)
   gap       anything else, with the failing prerequisite named
 
+The same file carries the other surfaces Memoire owns (ROLE_SURFACES), for the
+harnesses where `roles` in the lanes file says what Memoire decided: `n/a` when
+the role cannot exist on that harness, `gap` when it could and is not built.
+These lines never say `wired`, and `--strict` does not count them: whether a role
+is wired is observed by Liaison, from its own registry of hooks and plugins.
+
 Nothing here is authored: every `wired` is observed (timer active, env flag on,
 script executable, hook present, extension byte-equal, exclusion file readable).
 `--strict` exits 1 when any gap remains; `--print` shows the table. No model, no
@@ -46,6 +52,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = "liaison-coverage/1"
 SURFACE = "memoire.capture"
+ROLE_SURFACES = ("memoire.attribute", "memoire.derive-trigger", "memoire.subagent-context")
 LANES_SCHEMA = "memoire-capture-lanes/1"
 INVENTORY_SCHEMA = "liaison-harness-registry/1"
 
@@ -290,6 +297,29 @@ def compute(inventory: dict, lanes: dict, acpx_registry: dict | None) -> dict:
     return table
 
 
+def compute_roles(inventory: dict, lanes: dict) -> dict[str, dict[str, dict[str, dict]]]:
+    """surface -> harness -> instance -> cell, from the declared roles. The
+    instance of these surfaces is the harness itself. As for the routes, the
+    inventory of the host says which harnesses count. An unknown surface stops
+    the run: it would otherwise be published as silence."""
+    surfaces: dict[str, dict[str, dict[str, dict]]] = {}
+    for hid, decl in lanes["harnesses"].items():
+        for surface, role in decl.get("roles", {}).items():
+            if surface not in ROLE_SURFACES:
+                raise SystemExit(f"memoire-coverage: {hid}: unknown role surface {surface!r} (one of {', '.join(ROLE_SURFACES)})")
+            if inventory["harnesses"].get(hid, {"status": "retired"}).get("status") == "retired":
+                continue
+            reason = str(role.get("reason", "")).strip()
+            if len(reason) < 12:
+                cell = {"disposition": "gap", "detail": "role declared without a reason"}
+            elif role.get("applicable", True):
+                cell = {"disposition": "gap", "detail": reason}
+            else:
+                cell = {"disposition": "n/a", "detail": reason, "reason": reason}
+            surfaces.setdefault(surface, {})[hid] = {hid: cell}
+    return surfaces
+
+
 def producer() -> dict:
     commit = "unknown"
     try:
@@ -342,13 +372,14 @@ def main(argv: list[str] | None = None) -> int:
     acpx_registry = read_json(acpx_path) if acpx_path.is_file() else None
 
     table = compute(inventory, lanes, acpx_registry)
+    roles = compute_roles(inventory, lanes)
     document = {
         "schema": SCHEMA,
         "producer": producer(),
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "inventory_sha256": hashlib.sha256(inventory_path.read_bytes()).hexdigest(),
         "inventory": str(inventory_path),
-        "surfaces": {SURFACE: table},
+        "surfaces": {SURFACE: table, **roles},
     }
     gaps = [(hid, route, cell["detail"]) for hid, routes in table.items()
             for route, cell in routes.items() if cell["disposition"] == "gap"]
@@ -367,6 +398,12 @@ def main(argv: list[str] | None = None) -> int:
             for route, cell in routes.items():
                 mark = {"wired": "ok ", "n/a": "n/a", "gap": "GAP"}[cell["disposition"]]
                 print(f"{mark} {hid:<12} {route:<18} {cell['detail']}")
+        role_cells = [(hid, surface, cell) for surface, per_harness in sorted(roles.items())
+                      for hid, cells in per_harness.items() for cell in cells.values()]
+        for hid, surface, cell in role_cells:
+            print(f"{'n/a' if cell['disposition'] == 'n/a' else 'GAP'} {hid:<12} {surface:<18} {cell['detail']}")
+        if role_cells:
+            print(f"{len(role_cells)} role(s) not wired, {sum(c['disposition'] == 'gap' for _, _, c in role_cells)} of them could be")
         print(f"{sum(len(r) for r in table.values())} route(s), {len(gaps)} gap(s)"
               + (f"; written {out_path}" if args.publish else ""))
     if not (args.publish or args.no_write or args.print or args.strict):

@@ -1961,6 +1961,23 @@ of the inventory it read, one disposition per route). Liaison's
 than seven days, computed against another inventory, or produced by anyone but
 `memoire`. Nothing in it is authored: `wired` is observed or it is a gap.
 
+Memoire owns three more surfaces, one line per harness: `memoire.attribute`,
+`memoire.derive-trigger` and `memoire.subagent-context`. Liaison observes where
+they are wired. Where one is not, `roles` in `registry/capture-lanes.json` says
+what Memoire decided, and the same file publishes it: `n/a` with the reason when
+the role cannot exist on that harness, a gap with what is missing when it could.
+Never declare a role impossible because nobody built it.
+
+| Role | Codex | Pi | Antigravity |
+|---|---|---|---|
+| `memoire.derive-trigger` | n/a | n/a | n/a |
+| `memoire.attribute` | gap | gap | gap |
+| `memoire.subagent-context` | wired | gap | gap |
+
+The derive checkpoint is n/a because derivation is retired: its other half, the
+capture of the last turns, is what the capture lane of each of them does.
+`--strict` counts capture routes only.
+
 The file describes one host, so each host generates its own, every hour, from a
 user timer (no credential, no network):
 

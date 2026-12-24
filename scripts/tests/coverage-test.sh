@@ -19,6 +19,9 @@ set -uo pipefail
 #   acpx       acpx routes follow the lane runner state; boundaries over an
 #              unwired native lane is a gap
 #   file       schema, producer, inventory sha256, surface key; --strict exits 1
+#   roles      a role that cannot exist on a harness -> n/a with its reason; one
+#              that could -> gap; --strict counts neither. The declarations of
+#              this repository say what the file must carry
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COVERAGE="$ROOT/scripts/memoire-coverage.py"
@@ -182,5 +185,51 @@ ok "kill switch"
 run --strict
 [[ $RC == 1 ]] || fail "strict: rc=$RC"
 ok "strict"
+
+# roles: what Memoire decided about the surfaces it owns beside capture
+with_roles() { # python statements over h (the harnesses of the lanes file)
+  python3 - "$WORK/lanes.json" "$WORK/lanes-roles.json" "$1" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); h = d["harnesses"]; exec(sys.argv[3]); json.dump(d, open(sys.argv[2], "w"))
+PY
+}
+role() { # surface harness -> "<disposition> <detail>", or - when the file says nothing
+  python3 -c "import json; c=json.load(open('$WORK/out/memoire.json'))['surfaces'].get('$1',{}).get('$2',{}).get('$2'); print(c['disposition']+' '+c['detail'] if c else '-')"
+}
+cp "$ROOT/scripts/pi-extension/memoire.js" "$WORK/home/.pi/agent/extensions/memoire.js"
+printf '{"hooks": {"UserPromptSubmit": [{"hooks": [{"command": "%s"}]}], "PostToolUse": [{"hooks": [{"command": "%s"}]}]}}' "$CAP" "$CAP" > "$WORK/home/.claude/settings.json"
+with_roles 'h.pop("readerless"); h["codex"]["roles"] = {"memoire.derive-trigger": {"applicable": False, "reason": "nothing is left to trigger here"}, "memoire.attribute": {"applicable": True, "reason": "possible, and not built yet"}}
+h["pi"]["roles"] = {"memoire.derive-trigger": {"applicable": False, "reason": "no"}, "memoire.subagent-context": {"reason": "applicable is the default"}}'
+sed -i 's/"readerless": {"status": "trial"/"readerless": {"status": "retired"/' "$WORK/harnesses.json"
+run MEMOIRE_CAPTURE_LANES="$WORK/lanes-roles.json" --strict
+[[ $RC == 0 ]] || fail "roles: --strict counts capture routes only: rc=$RC $(cat "$WORK/stdout" "$WORK/stderr")"
+[[ "$(role memoire.derive-trigger codex)" == "n/a nothing is left to trigger here" ]] || fail "roles: impossible with a reason: $(role memoire.derive-trigger codex)"
+[[ "$(role memoire.attribute codex)" == "gap possible, and not built yet" ]] || fail "roles: a role that could exist is a gap: $(role memoire.attribute codex)"
+[[ "$(role memoire.derive-trigger pi)" == "gap role declared without a reason" ]] || fail "roles: impossible without a reason: $(role memoire.derive-trigger pi)"
+[[ "$(role memoire.subagent-context pi)" == "gap applicable is the default" ]] || fail "roles: default: $(role memoire.subagent-context pi)"
+[[ "$(role memoire.attribute cc)" == - ]] || fail "roles: a harness that declares nothing gets no line: $(role memoire.attribute cc)"
+grep -q '^n/a codex .*nothing is left' "$WORK/stdout" && grep -q '^4 role(s) not wired, 3 of them could be$' "$WORK/stdout" || fail "roles: table $(cat "$WORK/stdout")"
+ok "roles: impossible, possible, undeclared"
+before="$(sha256sum < "$WORK/out/memoire.json")"
+with_roles 'h["codex"]["roles"] = {"memoire.derive": {"applicable": False, "reason": "a surface nobody reads"}}'
+run MEMOIRE_CAPTURE_LANES="$WORK/lanes-roles.json"
+[[ $RC != 0 && "$(sha256sum < "$WORK/out/memoire.json")" == "$before" ]] || fail "roles: an unknown surface must publish nothing: rc=$RC"
+with_roles 'h["ghost"] = dict(h["codex"], roles={"memoire.attribute": {"reason": "not a harness of this host"}})'
+run MEMOIRE_CAPTURE_LANES="$WORK/lanes-roles.json"
+[[ $RC == 0 && "$(role memoire.attribute ghost)" == - ]] || fail "roles: a harness outside the inventory of the host gets no line: rc=$RC"
+ok "roles: an unknown surface stops the run, an absent harness does not"
+
+# The declarations of this repository: a harness wires a role, or says why not.
+# Derivation is retired, so the derive checkpoint exists on no new harness.
+python3 - "$ROOT/registry/capture-lanes.json" <<'PY' || fail "roles: registry/capture-lanes.json"
+import json, sys
+h = json.load(open(sys.argv[1]))["harnesses"]
+for hid in ("codex", "pi", "antigravity"):
+    d = h[hid]["roles"]["memoire.derive-trigger"]
+    assert d["applicable"] is False and len(d["reason"]) >= 12, hid
+assert not any(r["applicable"] is False for d in h.values() for s, r in d.get("roles", {}).items() if s != "memoire.derive-trigger"), \
+    "a role that a harness could carry is a gap, not n/a"
+PY
+ok "roles: the registry of this repository"
 
 echo "coverage-test: all ok"
