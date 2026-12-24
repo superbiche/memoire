@@ -8,8 +8,10 @@ set -euo pipefail
 # fixture DB from the real schema migrations (through 0010), exercises
 # --from-path and --plan in dry-run, asserts the apply double-gate refuses,
 # then runs ONE double-gated --apply against a throwaway COPY of the fixture
-# to assert the identity-table re-key end-state. It NEVER touches the live
-# store — everything lives under mktemp.
+# to assert the identity-table re-key end-state. Sections 7-9 (Fibery #237)
+# apply to copies of a fully migrated store: derive_intents, a target that
+# already holds rows, refused scopes. It NEVER touches the live store —
+# everything lives under mktemp.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/memoire-project-move.sh"
@@ -149,4 +151,138 @@ n_old="$(sqlite3 "$APPLY_DB" "SELECT count(*) FROM project_roots WHERE project='
 n_alerts="$(sqlite3 "$APPLY_DB" "SELECT count(*) FROM project_identity_alerts;")"
 [[ "$n_alerts" == "0" ]] || fail "identity apply: stale alerts must be dropped, got $n_alerts"
 
-echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key"
+# --- Fibery #237 -----------------------------------------------------------
+
+q() { sqlite3 "$1" "$2" | tr '\n' ';'; }
+check() { # <label> <want> <got>
+  [[ "$3" == "$2" ]] || fail "$1:
+  want $2
+  got  $3"
+}
+move() { # <db> <args...>: a gated apply
+  local db="$1"; shift
+  MEMOIRE_PROJECT_MOVE_APPLY=yes bash "$SCRIPT" --db "$db" "$@" --apply
+}
+
+# The fixture above stops at schema 0010: no derive_intents, nothing emitted.
+out="$(bash "$SCRIPT" --db "$DB" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)"
+grep -q 'derive_intents : no such table' <<<"$out" || fail "pre-0013 store: the skipped step must be reported"
+if grep -qE '(INTO|FROM) derive_intents' <<<"$out"; then fail "pre-0013 store: derive_intents SQL emitted"; fi
+
+# The same rows in a fully migrated store (a migration without a
+# schema_version seed is a sketch the service never applies).
+FULL="$TMP/full.db"
+cp "$DB" "$FULL"
+for m in "$ROOT"/schema/00{11..99}_*.sql; do
+  [[ -f "$m" ]] || continue
+  grep -q 'INTO schema_version' "$m" || continue
+  sqlite3 "$FULL" < "$m" >/dev/null || fail "schema ${m##*/} failed to apply"
+done
+
+# 7. derive_intents follow their session, target wins.
+INTENTS="$TMP/intents.db"
+cp "$FULL" "$INTENTS"
+sqlite3 "$INTENTS" <<'SQL'
+INSERT INTO derive_intents(project,session_id,first_notified_epoch,last_notified_epoch,notify_count,completed_at_epoch,completed_run_id,latency_seconds) VALUES
+ -- moves as is, NULL completion included
+ ('app-one','s_pherm',10,11,2,NULL,NULL,NULL),
+ -- the target already has this session: its row wins, unchanged
+ ('app-one-alt','s_hermie',20,99,9,NULL,NULL,NULL),
+ ('personal-app-one','s_hermie',21,22,1,23,'run-target',2),
+ -- two old keys for one session, no target row: the latest notify is kept
+ ('aaa-old','s_two',30,31,1,NULL,NULL,NULL),
+ ('app-one','s_two',30,35,5,36,'run-latest',6),
+ -- same old key, but a session with no event under the path: stays
+ ('app-one','s_elsewhere',40,41,1,NULL,NULL,NULL),
+ -- sibling project: stays
+ ('infrastructure','s_sib',50,51,1,NULL,NULL,NULL);
+INSERT INTO events(idempotency_key,session_id,project,source_adapter,event_type,cwd,payload_json,occurred_at_epoch,received_at_epoch) VALUES
+ ('e_two','s_two','app-one','cc','x','/home/ops/dev/alpha/app-one/sub','{}',1006,1006);
+SQL
+INTENT_ROWS="SELECT project,session_id,first_notified_epoch,last_notified_epoch,notify_count,ifnull(completed_at_epoch,'NULL'),ifnull(completed_run_id,'NULL'),ifnull(latency_seconds,'NULL') FROM derive_intents ORDER BY session_id,project;"
+intents_before="$(q "$INTENTS" "$INTENT_ROWS")"
+out="$(bash "$SCRIPT" --db "$INTENTS" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)"
+grep -qF 'derive_intents (via session_id join)         : 4 (2 dropped' <<<"$out" || fail "intents dry-run: expected 4 rows, 2 dropped"
+check "intents dry-run must not write" "$intents_before" "$(q "$INTENTS" "$INTENT_ROWS")"
+out="$(move "$INTENTS" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "intents apply failed (PK conflict?)"
+check "intents after the fold" \
+  "app-one|s_elsewhere|40|41|1|NULL|NULL|NULL;personal-app-one|s_hermie|21|22|1|23|run-target|2;personal-app-one|s_pherm|10|11|2|NULL|NULL|NULL;infrastructure|s_sib|50|51|1|NULL|NULL|NULL;personal-app-one|s_two|30|35|5|36|run-latest|6;" \
+  "$(q "$INTENTS" "$INTENT_ROWS")"
+grep -qF 'residual mis-keyed derive_intents of its sessions: 0 (expect 0)' <<<"$out" || fail "intents apply: residual check missing or not 0"
+
+# 8. The target id among the matched rows: its own roots and alerts survive,
+#    the old key's are merged and dropped as before.
+HELD="$TMP/held.db"
+cp "$FULL" "$HELD"
+sqlite3 "$HELD" <<'SQL'
+UPDATE events SET project='personal-app-one' WHERE idempotency_key='e4';
+INSERT INTO events(idempotency_key,session_id,project,source_adapter,event_type,cwd,payload_json,occurred_at_epoch,received_at_epoch) VALUES
+ ('e6','s_pherm','app-one','cc','x','/home/ops/dev/alpha/app-one/sub','{}',1004,1004);
+INSERT INTO project_roots(project,root,source,first_seen_epoch,last_seen_epoch) VALUES
+ ('personal-app-one','/home/ops/target/only','registry',800,801);
+INSERT INTO project_identity_alerts(project,root,known_root,source,first_seen_epoch,last_seen_epoch,event_count) VALUES
+ ('personal-app-one','/home/ops/target/unknown','/home/ops/target/only','basename',810,811,7);
+SQL
+ROOT_ROWS="SELECT project,root,source,first_seen_epoch,last_seen_epoch FROM project_roots ORDER BY root;"
+ALERT_ROWS="SELECT project,root,known_root,source,first_seen_epoch,last_seen_epoch,event_count FROM project_identity_alerts ORDER BY project,root;"
+WANT_ROOTS="personal-app-one|/home/ops/dev/alpha/app-one|basename|1002|1002;personal-app-one|/home/ops/old/app-one|registry|900|900;personal-app-one|/home/ops/target/only|registry|800|801;"
+WANT_ALERTS="personal-app-one|/home/ops/target/unknown|/home/ops/target/only|basename|810|811|7;"
+cp "$HELD" "$TMP/held-path.db"
+check "fixture: the target must be among the matched rows" "app-one;app-one-alt;personal-app-one;" \
+  "$(q "$HELD" "SELECT DISTINCT project FROM events WHERE cwd LIKE '/home/ops/dev/alpha/app-one%' ORDER BY project;")"
+out="$(move "$TMP/held-path.db" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "held target apply failed"
+if grep -E '^DELETE FROM project_|^UPDATE OR IGNORE' <<<"$out" | grep -qE "IN \([^)]*'personal-app-one'"; then
+  fail "held target: the target id is in a value list"
+fi
+check "held target: roots" "$WANT_ROOTS" "$(q "$TMP/held-path.db" "$ROOT_ROWS")"
+check "held target: alerts" "$WANT_ALERTS" "$(q "$TMP/held-path.db" "$ALERT_ROWS")"
+check "held target: derivation runs" "dr4|personal-app-one;dr5|personal-app-one;" \
+  "$(q "$TMP/held-path.db" "SELECT id,project FROM derivation_runs ORDER BY id;")"
+
+#    A second run of the same fold finds only the target: nothing to change.
+out="$(move "$TMP/held-path.db" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "repeated fold failed"
+check "repeated fold: roots" "$WANT_ROOTS" "$(q "$TMP/held-path.db" "$ROOT_ROWS")"
+check "repeated fold: alerts" "$WANT_ALERTS" "$(q "$TMP/held-path.db" "$ALERT_ROWS")"
+
+#    Plan mode: an entry without `display` lists its own key as a value.
+KEYREG="$TMP/key-registry.json"
+cat > "$KEYREG" <<'JSON'
+{
+  "schema": "liaison-memoire-projects/1",
+  "projects": {
+    "personal-app-one": { "paths": ["/home/ops/dev/alpha/app-one"], "aliases": ["app-one", "app-one-alt"] }
+  }
+}
+JSON
+cp "$HELD" "$TMP/held-plan.db"
+move "$TMP/held-plan.db" --plan "$KEYREG" >/dev/null || fail "held target plan apply failed"
+check "held target plan: roots" "$WANT_ROOTS" "$(q "$TMP/held-plan.db" "$ROOT_ROWS")"
+check "held target plan: alerts" "$WANT_ALERTS" "$(q "$TMP/held-plan.db" "$ALERT_ROWS")"
+
+# 9. Scopes that are not a project directory are refused before any SQL, in
+#    dry-run and in apply. The events under /home are what a fold of `/` or
+#    /home would touch.
+REFUSED="$TMP/refused.db"
+cp "$FULL" "$REFUSED"
+refused_before="$(sqlite3 "$REFUSED" .dump | sha256sum)"
+for scope in / // /home /home/ /home// //home /home/. /home/.. /home/ops//dev /home/ops/../ops; do
+  for gate in dry-run apply; do
+    if [[ "$gate" == apply ]]; then
+      out="$(move "$REFUSED" --from-path "$scope" --to personal-app-one 2>&1)" && rc=0 || rc=$?
+    else
+      out="$(bash "$SCRIPT" --db "$REFUSED" --from-path "$scope" --to personal-app-one 2>&1)" && rc=0 || rc=$?
+    fi
+    [[ "$rc" == 2 ]] || fail "scope '$scope' ($gate): want exit 2, got $rc"
+    grep -q -- '--from-path .* refused: ' <<<"$out" || fail "scope '$scope' ($gate): no refusal message: $out"
+    if grep -q 'UPDATE events' <<<"$out"; then fail "scope '$scope' ($gate): SQL emitted"; fi
+  done
+done
+[[ "$(sqlite3 "$REFUSED" .dump | sha256sum)" == "$refused_before" ]] || fail "a refused scope wrote to the store"
+
+#    Two components are enough, and trailing slashes do not count.
+for scope in /home/ops /home/ops/ /home/ops//; do
+  out="$(bash "$SCRIPT" --db "$REFUSED" --from-path "$scope" --to personal-app-one)" || fail "scope '$scope' must be accepted"
+  grep -q 'events        (cwd component-boundary match) : 6' <<<"$out" || fail "scope '$scope': expected the 6 fixture events"
+done
+
+echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes"

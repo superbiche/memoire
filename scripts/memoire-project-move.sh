@@ -12,7 +12,9 @@ set -uo pipefail
 # MODES
 #   --from-path <abs-prefix> --to <id>
 #       Re-key every row attributed to <abs-prefix> (component-boundary cwd
-#       match on events; sessions/observations via session join) to <id>.
+#       match on events; sessions/observations/derive_intents via session
+#       join) to <id>. <abs-prefix> needs at least two path components: `/`
+#       and `/home` are refused, they are not project directories.
 #   --plan <registry.json>
 #       Compute the full re-key for EVERY entry of a projects registry
 #       (schema liaison-memoire-projects/1) against the current DB.
@@ -46,6 +48,17 @@ set -uo pipefail
 #   (derivation_runs idempotency DOES include project: two runs that differ ONLY
 #   by project and become identical after re-key WOULD collide — the plan mode
 #   detects and refuses ambiguous derivation_runs re-keys, see below.)
+#
+# * derive_intents (schema/0013_derive_intents.sql) is keyed (project,
+#   session_id), so a session whose target intent already exists would collide.
+#   Intents follow their session, like sessions/observations, by INSERT OR
+#   IGNORE + DELETE: the target's own intent wins. Stores older than 0013 have
+#   no such table and skip the step.
+#
+# * The target id is never one of the project VALUES to re-key. A path often
+#   already holds rows under the target (a partial earlier move, a new .memoire
+#   file), and a registry entry without `display` lists its own key; the
+#   value-keyed DELETEs would then drop the target's own roots and alerts.
 #
 # * The governance trigger does not fire destructively. `governance_
 #   observations_can_instruct_update` (schema/0007_governance_v1.sql:24) re-runs
@@ -115,6 +128,10 @@ events_where() {
 # Read-only query (dry-run + verification reads).
 ro() { sqlite3 -readonly -batch -noheader "file:${DB}?mode=ro" "$@"; }
 
+has_table() {
+  [[ "$(ro "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='$1';")" == "1" ]]
+}
+
 # ---- arg parsing ----------------------------------------------------------
 
 [[ $# -eq 0 ]] && usage 0
@@ -136,6 +153,16 @@ if [[ -n "$FROM_PATH" || -n "$TO_ID" ]]; then
   [[ -n "$PLAN_FILE" ]] && die "--from-path and --plan are mutually exclusive"
   [[ "$FROM_PATH" == /* ]] || die "--from-path must be an absolute path"
   while [[ "$FROM_PATH" == */ && "$FROM_PATH" != "/" ]]; do FROM_PATH="${FROM_PATH%/}"; done
+  # `/` makes the descendant predicate compare against '//', which no cwd
+  # matches: the run moves nothing and its residual check still reads 0. A
+  # one-component path is a system directory, not a project.
+  [[ "$FROM_PATH" == /*/* ]] \
+    || die "--from-path ${FROM_PATH} refused: a project directory needs at least two path components (like /foo/bar)"
+  # Stored cwds are normalized, so these match nothing either, and they would
+  # carry a one-component path past the check above (//home, /home/.).
+  case "${FROM_PATH}/" in
+    *//*|*/./*|*/../*) die "--from-path ${FROM_PATH} refused: not a normalized path (empty, '.' or '..' component)" ;;
+  esac
 elif [[ -n "$PLAN_FILE" ]]; then
   MODE="plan"
   [[ -f "$PLAN_FILE" ]] || die "registry not found: $PLAN_FILE"
@@ -174,7 +201,8 @@ banner() {
   printf '======================================================================\n'
 }
 
-# Re-key one path prefix -> id. Prints counts + SQL for events/sessions/observations.
+# Re-key one path prefix -> id. Prints counts + SQL for events, sessions,
+# observations and derive_intents.
 process_path() {
   local path="$1" id="$2"
   local w; w="$(events_where "$path")"
@@ -204,6 +232,21 @@ SQL
   emit_sql "UPDATE events SET project='${idl}' WHERE ${w};"
   emit_sql "UPDATE sessions SET project='${idl}' WHERE session_id IN (${sset});"
   emit_sql "UPDATE observations SET project='${idl}' WHERE session_id IN (${sset});"
+
+  if [[ "$HAS_DERIVE_INTENTS" -eq 1 ]]; then
+    local di_where="project<>'${idl}' AND session_id IN (${sset})"
+    local di_cols="first_notified_epoch,last_notified_epoch,notify_count,completed_at_epoch,completed_run_id,latency_seconds"
+    local n_di n_di_kept
+    n_di="$(ro "SELECT count(*) FROM derive_intents WHERE ${di_where};")"
+    n_di_kept="$(ro "SELECT count(DISTINCT session_id) FROM derive_intents WHERE ${di_where} AND session_id NOT IN (SELECT session_id FROM derive_intents WHERE project='${idl}');")"
+    printf '   derive_intents (via session_id join)         : %s (%s dropped: one intent per session, target wins)\n' \
+      "${n_di:-0}" "$(( ${n_di:-0} - ${n_di_kept:-0} ))"
+    # Two old keys can hold the same session: the latest notify is kept.
+    emit_sql "INSERT OR IGNORE INTO derive_intents(project,session_id,${di_cols}) SELECT '${idl}',session_id,${di_cols} FROM derive_intents WHERE ${di_where} ORDER BY last_notified_epoch DESC, project;"
+    emit_sql "DELETE FROM derive_intents WHERE ${di_where};"
+  else
+    printf '   derive_intents : no such table (store older than schema 0013), skipped\n'
+  fi
 
   # Duplicate probe: would any (kind,content_hash) group hold >1 row under the
   # target after the move? Informational only (index is non-unique).
@@ -237,6 +280,9 @@ process_derivation() {
   local v
   for v in "${vals[@]}"; do
     [[ -n "$v" ]] || continue
+    # The target's own rows are already in place, and the DELETEs below must
+    # not see them (header, "The target id is never...").
+    [[ "$v" != "$id" ]] || continue
     if [[ " ${AMBIGUOUS_VALUES[*]-} " == *" ${v} "* ]]; then
       unsafe+=("$v")
     else
@@ -263,9 +309,7 @@ process_derivation() {
     # is stale after a re-key, and live events under the new key re-learn or
     # re-alert honestly. Guarded on table existence so the tool still runs
     # against pre-0010 stores.
-    local has_identity
-    has_identity="$(ro "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='project_roots';")"
-    if [[ "${has_identity:-0}" -gt 0 ]]; then
+    if has_table project_roots; then
       local n_pr n_al
       n_pr="$(ro "SELECT count(*) FROM project_roots WHERE project IN (${inlist});")"
       n_al="$(ro "SELECT count(*) FROM project_identity_alerts WHERE project IN (${inlist});")"
@@ -287,6 +331,8 @@ process_derivation() {
 # ---- main -----------------------------------------------------------------
 
 declare -a AMBIGUOUS_VALUES=()
+HAS_DERIVE_INTENTS=0
+has_table derive_intents && HAS_DERIVE_INTENTS=1
 
 if [[ "$MODE" == "from-path" ]]; then
   banner "$MODE"
@@ -394,6 +440,10 @@ if [[ "$MODE" == "from-path" ]]; then
   w="$(events_where "$FROM_PATH")"
   residual="$(sqlite3 -readonly "file:${DB}?mode=ro" "SELECT count(*) FROM events WHERE ${w} AND project<>'$(sqlit "$TO_ID")';")"
   printf '  residual mis-keyed events under prefix: %s (expect 0)\n' "${residual:-?}"
+  if [[ "$HAS_DERIVE_INTENTS" -eq 1 ]]; then
+    residual="$(ro "SELECT count(*) FROM derive_intents WHERE project<>'$(sqlit "$TO_ID")' AND session_id IN (SELECT session_id FROM events WHERE ${w});")"
+    printf '  residual mis-keyed derive_intents of its sessions: %s (expect 0)\n' "${residual:-?}"
+  fi
 fi
 printf '[APPLY] done.\n'
 exit 0
