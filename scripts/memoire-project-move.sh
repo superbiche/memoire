@@ -17,7 +17,9 @@ set -uo pipefail
 #       path components or more: `/` and `/home` are not project directories.
 #   --plan <registry.json>
 #       Compute the full re-key for EVERY entry of a projects registry
-#       (schema liaison-memoire-projects/1) against the current DB.
+#       (schema liaison-memoire-projects/1) against the current DB. A registry
+#       path that is not absolute and normalized (`~/foo`, `/a//b`, `/a/./b`,
+#       `/a/../b`) refuses the whole plan, as --from-path refuses it.
 #
 # DEFAULT IS DRY-RUN. Dry-run opens the DB READ-ONLY (file:...?mode=ro, plus the
 # sqlite3 -readonly flag), prints per-table counts and the EXACT SQL it WOULD run.
@@ -121,7 +123,7 @@ WANT_APPLY=0
 die() { printf 'memoire-project-move: %s\n' "$1" >&2; exit 2; }
 
 usage() {
-  sed -n '3,42p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,44p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -134,6 +136,14 @@ trim_slashes() {
   local p="$1"
   while [[ "$p" == */ && "$p" != "/" ]]; do p="${p%/}"; done
   printf '%s' "$p"
+}
+
+# True when a path without trailing slashes has an empty, '.' or '..' component.
+# Stored cwds are normalized, so such a path matches nothing.
+not_normalized() {
+  [[ "$1" != "/" ]] || return 1
+  case "$1/" in *//*|*/./*|*/../*) return 0 ;; esac
+  return 1
 }
 
 # Component-boundary cwd predicate for an already-chosen path.
@@ -178,17 +188,29 @@ if [[ -n "$FROM_PATH" || -n "$TO_ID" ]]; then
   # one-component path is a system directory, not a project.
   [[ "$FROM_PATH" == /*/* ]] \
     || die "--from-path ${FROM_PATH} refused: a project directory needs at least two path components (like /foo/bar)"
-  # Stored cwds are normalized, so these match nothing either, and they would
-  # carry a one-component path past the check above (//home, /home/.).
-  case "${FROM_PATH}/" in
-    *//*|*/./*|*/../*) die "--from-path ${FROM_PATH} refused: not a normalized path (empty, '.' or '..' component)" ;;
-  esac
+  # These match nothing either, and they would carry a one-component path past
+  # the check above (//home, /home/.).
+  not_normalized "$FROM_PATH" \
+    && die "--from-path ${FROM_PATH} refused: not a normalized path (empty, '.' or '..' component)"
 elif [[ -n "$PLAN_FILE" ]]; then
   MODE="plan"
   [[ -f "$PLAN_FILE" ]] || die "registry not found: $PLAN_FILE"
   command -v jq >/dev/null 2>&1 || die "jq required for --plan"
   jq -e '.projects | type == "object"' "$PLAN_FILE" >/dev/null 2>&1 \
     || die "registry has no .projects object: $PLAN_FILE"
+  # Same rule as --from-path: such a path would match no event, and the plan
+  # would say nothing about it. The resolver compares registry paths as they are
+  # written, so the entry is dead for new captures too: fix the registry rather
+  # than guess here what the path meant.
+  bad_paths=""
+  while IFS=$'\t' read -r key p; do
+    p="$(trim_slashes "$p")"
+    if [[ "$p" != /* ]]; then why="not an absolute path"
+    elif not_normalized "$p"; then why="not a normalized path (empty, '.' or '..' component)"
+    else continue; fi
+    bad_paths+=$'\n'"  ${key}: '${p}': ${why}"
+  done < <(jq -r '.projects | to_entries[] | .key as $k | .value.paths[]? // empty | "\($k)\t\(.)"' "$PLAN_FILE")
+  [[ -z "$bad_paths" ]] || die "--plan ${PLAN_FILE} refused: registry path(s) that match no stored cwd:${bad_paths}"
 else
   die "need --from-path <p> --to <id>, or --plan <registry.json>"
 fi

@@ -12,8 +12,9 @@ set -euo pipefail
 # apply to copies of a fully migrated store: derive_intents, a target that
 # already holds rows, refused scopes. Section 10 (Fibery #3582): an alias that
 # is another entry's key. Section 11 (Fibery #3583): observation_usage.
-# Section 12 (Fibery #3584): registry paths with trailing slashes. It NEVER
-# touches the live store — everything lives under mktemp.
+# Section 12 (Fibery #3584): registry paths with trailing slashes. Section 13
+# (Fibery #3608): registry paths that are not normalized. It NEVER touches the
+# live store — everything lives under mktemp.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/memoire-project-move.sh"
@@ -463,4 +464,55 @@ for form in /tmp /tmp/ /tmp//; do
   done
 done
 
-echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key, trailing slashes"
+# --- Fibery #3608 ----------------------------------------------------------
+
+# 13. A registry path that is not absolute and normalized matches no stored cwd.
+#     --plan refuses it before any SQL, as --from-path does, instead of a plan
+#     with 0 events and "WARNINGS: none".
+NORM="$TMP/norm.db"
+cp "$FULL" "$NORM"
+sqlite3 "$NORM" <<'SQL'
+INSERT INTO events(idempotency_key,session_id,project,source_adapter,event_type,cwd,payload_json,occurred_at_epoch,received_at_epoch) VALUES
+ ('n1','s_norm','bar','cc','x','/srv/foo/bar','{}',1030,1030),
+ ('n2','s_norm','bar','cc','x','/srv/bar','{}',1031,1031),
+ ('n3','s_norm','foo','cc','x','/home/ops/foo','{}',1032,1032);
+SQL
+norm_before="$(sqlite3 "$NORM" .dump | sha256sum)"
+path_registry() { # <file> <path>...: entry p1, p2, ... per path
+  local file="$1"; shift
+  jq -n '{schema: "liaison-memoire-projects/1", projects: ([$ARGS.positional | to_entries[] | {key: "p\(.key + 1)", value: {paths: [.value]}}] | from_entries)}' \
+    --args -- "$@" > "$file"
+}
+plan_refused() { # <label> <registry>: exit 2, a refusal, no plan; sets out
+  local gate rc
+  for gate in dry-run apply; do
+    if [[ "$gate" == apply ]]; then
+      out="$(move "$NORM" --plan "$2" 2>&1)" && rc=0 || rc=$?
+    else
+      out="$(bash "$SCRIPT" --db "$NORM" --plan "$2" 2>&1)" && rc=0 || rc=$?
+    fi
+    [[ "$rc" == 2 ]] || fail "$1 ($gate): want exit 2, got $rc: $out"
+    grep -q -- '--plan .* refused: ' <<<"$out" || fail "$1 ($gate): no refusal message: $out"
+    if grep -qE 'UPDATE |WARNINGS: none|-- path ' <<<"$out"; then fail "$1 ($gate): a plan was printed"; fi
+  done
+}
+# shellcheck disable=SC2088 # the registry holds a literal ~
+for bad in /srv//foo/bar /srv/./foo/bar '~/foo' /srv/foo/../bar //srv/foo/bar /srv/foo/. /srv/foo/bar/.. /srv//foo/bar/ '~' srv/foo/bar ./foo ''; do
+  path_registry "$TMP/norm.json" "$bad"
+  plan_refused "registry path '$bad'" "$TMP/norm.json"
+  want="not a normalized path"; [[ "$bad" == /* ]] || want="not an absolute path"
+  grep -qF "p1: '${bad%/}': $want" <<<"$out" || fail "registry path '$bad': the refusal must name the entry, the path and the reason: $out"
+done
+#     One bad path refuses the plan of the sound entries too, and every bad path
+#     is named in one run.
+# shellcheck disable=SC2088 # the registry holds a literal ~
+path_registry "$TMP/norm.json" /srv/foo/bar /srv//foo/bar /home/ops/foo '~/foo'
+plan_refused "mixed registry" "$TMP/norm.json"
+check "mixed registry: entries named" "p2;p4;" "$(sed -n "s/^  \(p[0-9]*\): .*/\1/p" <<<"$out" | tr '\n' ';')"
+[[ "$(sqlite3 "$NORM" .dump | sha256sum)" == "$norm_before" ]] || fail "a refused plan wrote to the store"
+#     Dots inside a component are ordinary characters.
+path_registry "$TMP/norm.json" /srv/foo/bar /srv/.foo /srv/foo..bar /srv/... '/srv/~foo'
+out="$(bash "$SCRIPT" --db "$NORM" --plan "$TMP/norm.json")" || fail "normalized paths: dry-run failed"
+grep -A1 -F -- '-- path /srv/foo/bar  ->  p1' <<<"$out" | grep -q ': 1$' || fail "normalized paths: /srv/foo/bar must match its event"
+
+echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key, trailing slashes, non-normalized registry paths"
