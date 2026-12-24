@@ -7,13 +7,15 @@ set -uo pipefail
 # (scripts/memoire-capture-health.sh, MISSING #19) and its timer installer
 # (scripts/capture-health-timer.sh). test-ops lane (`make test`). Offline:
 # systemctl, notify-send and curl are stubs on a toolbox PATH that holds none
-# of the real ones; every run starts from `env -i`, so no MEMOIRE_* variable
-# of the calling shell (a hub URL, a token) reaches the check.
+# of the real ones (the hub lane alone puts the real curl there, for a server on
+# 127.0.0.1); every run starts from `env -i`, so no MEMOIRE_* variable of the
+# calling shell (a hub URL, a token) reaches the check.
 #
 #   conditions  every condition off just below its threshold, on at it
 #   forwarder   consecutive failures, stale last success, grace, never, absent file
 #   units       active / inactive / disabled / not installed / no next elapse / no user bus
 #   clock       hub skew: zero, positive, unreachable, no base URL, switched off
+#   hub         hub queue_failed_depth over time, against a loopback HTTP server and the real curl
 #   state       first alert, no repeat, reminder, recovery notice, escalation, silence
 #   desktop     notify-send arguments and urgency; absent binary; absent bus
 #   sink        stdin JSON, event, failure, timeout, not executable, no event
@@ -36,7 +38,8 @@ TIMER_SH="$ROOT/scripts/capture-health-timer.sh"
 command -v jq >/dev/null || { echo "SKIP: jq not available"; exit 0; }
 
 WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/capture-health-test.XXXXXX")" || { echo "FAIL: mktemp -d"; exit 1; }
-cleanup() { chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"; }
+HUB_PID=""
+cleanup() { [[ -n "$HUB_PID" ]] && kill "$HUB_PID" 2>/dev/null; chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 FAILURES=0
@@ -267,7 +270,142 @@ t_clock() {
   rm -f "$d/curl.rc"; echo 'garbage' > "$d/curl"; run "$d" MEMOIRE_BASE_URL=http://hub.test:1 -- --status
   [[ $RC == 0 && "$(cfire "$d" clock_skew)" == "" ]] && check "clock: a non-JSON reply is fail-open" || fail "clock: garbage ($RC)"
   echo '{"clock_skew_future_events":4}' > "$d/curl"; rm -f "$d/curl.calls"; run "$d" MEMOIRE_BASE_URL=http://hub.test:1 MEMOIRE_HEALTH_CLOCK=0 -- --status
-  [[ ! -e "$d/curl.calls" && $RC == 0 ]] && check "clock: MEMOIRE_HEALTH_CLOCK=0 skips the call" || fail "clock: switch ignored"
+  [[ "$(cfire "$d" clock_skew)" == "" && "$(jq -r '.skipped | index("clock_skew:disabled") != null' "$d/out")" == true && $RC == 0 ]] && check "clock: MEMOIRE_HEALTH_CLOCK=0 skips the check" || fail "clock: switch ignored"
+  rm -f "$d/curl.calls"; run "$d" MEMOIRE_BASE_URL=http://hub.test:1 MEMOIRE_HEALTH_CLOCK=0 MEMOIRE_HEALTH_HUB_FAILED=0 -- --status
+  [[ ! -e "$d/curl.calls" && $RC == 0 ]] && check "clock: with both hub checks off there is no call" || fail "clock: called with both hub checks off"
+}
+
+# ---- hub failed queue ------------------------------------------------------------------------
+# hubup DIR: a hub on a free port of 127.0.0.1, sets HUB_PID and HUB. It answers with
+# DIR/hub.body and the status in DIR/hub.code (200), and logs "path auth=<header>" to DIR/hub.log.
+hubup() {
+  local i
+  cat > "$WORK/hub.py" <<'PY'
+import http.server, os, sys
+d = sys.argv[1]
+class Hub(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(d + "/hub.log", "a") as f:
+            f.write("%s auth=%s\n" % (self.path, self.headers.get("Authorization", "-")))
+        with open(d + "/hub.body", "rb") as f:
+            body = f.read()
+        code = 200
+        if os.path.exists(d + "/hub.code"):
+            with open(d + "/hub.code") as f:
+                code = int(f.read())
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(("127.0.0.1", 0), Hub)
+with open(d + "/hub.port.tmp", "w") as f:
+    f.write(str(server.server_address[1]))
+os.rename(d + "/hub.port.tmp", d + "/hub.port")
+server.serve_forever()
+PY
+  rm -f "$1/hub.port"
+  python3 -I "$WORK/hub.py" "$1" 2> "$1/hub.err" & HUB_PID=$!
+  for ((i = 0; i < 200; i++)); do [[ -s "$1/hub.port" ]] && break; sleep 0.05; done
+  [[ -s "$1/hub.port" ]] || { fail "hub: the loopback server did not start: $(cat "$1/hub.err")"; return 1; }
+  HUB="http://127.0.0.1:$(cat "$1/hub.port")"
+}
+hubdown() { kill "$HUB_PID" 2>/dev/null; wait "$HUB_PID" 2>/dev/null; HUB_PID=""; }
+hubsays() { printf '{"status":"ok","queue_depth":0,"queue_failed_depth":%s,"clock_skew_future_events":0}\n' "$2" > "$1/hub.body"; }
+# realcurl DIR: the real curl, its arguments recorded
+realcurl() { printf '#!/usr/bin/env bash\necho "$*" >> "%s/curl.argv"\nexec "%s" "$@"\n' "$1" "$(command -v curl)" > "$1/bin/curl"; chmod +x "$1/bin/curl"; }
+since() { jq -c .hub_failed_since "$1/mh/health-state.json"; }
+skipped() { jq -r --arg s "$2" '.skipped | index($s) != null' "$1/out"; }
+t_hub() {
+  local d s c DAY=86400 secret=hunter2-SECRET
+  command -v curl >/dev/null && command -v python3 >/dev/null || { fail "hub: curl and python3 are required"; return; }
+  d="$(mkenv hub)"; realcurl "$d"; s="$(mksink "$d")"; hubup "$d" || return
+  local on=(MEMOIRE_BASE_URL="$HUB" MEMOIRE_HEALTH_SINK="$s" DBUS_SESSION_BUS_ADDRESS=unix:path=/x)
+
+  hubsays "$d" 3; run "$d" -- --status
+  [[ $RC == 0 && ! -e "$d/hub.log" && "$(skipped "$d" hub_failed_age:no-base-url)" == true && "$(cfire "$d" hub_failed_age)" == "" && "$(jq -c .hub "$d/out")" == '{"queue_failed_depth":null,"failed_since_epoch":null}' ]] \
+    && check "hub: no MEMOIRE_BASE_URL, no call, skipped" || fail "hub: no base URL rc=$RC $(cat "$d/out")"
+
+  # a fresh count: surfaced, first sight recorded in alert mode only, no alert
+  run "$d" "${on[@]}" -- --status
+  [[ $RC == 0 && ! -e "$d/mh/health-state.json" && "$(jq -c .hub "$d/out")" == "{\"queue_failed_depth\":3,\"failed_since_epoch\":$NOW}" && "$(cfire "$d" hub_failed_age)/$(cval "$d" hub_failed_age)" == false/0 ]] \
+    && check "hub: --status shows the count and writes no state" || fail "hub: fresh --status rc=$RC $(cat "$d/out")"
+  [[ "$(cat "$d/hub.log")" == "/v1/health auth=-" ]] && check "hub: one GET of /v1/health for both hub checks, no credential by default" || fail "hub: requests $(cat "$d/hub.log")"
+  run "$d" "${on[@]}"
+  [[ $RC == 0 && "$(since "$d")" == "$NOW" && "$(grep -c ' firing=- .* hub_failed=3 .*event=none' "$d/err")" == 1 ]] && check "hub: a first count above 0 records its time, logs hub_failed=3 and does not alert" || fail "hub: fresh rc=$RC $(cat "$d/err")"
+
+  # it lasts: another count keeps the first sight; exactly one day is not yet over
+  hubsays "$d" 1; T=$((NOW + DAY)) run "$d" "${on[@]}"
+  [[ $RC == 0 && "$(since "$d")" == "$NOW" && ! -e "$d/sink.env" ]] && check "hub: 86400 s after the first sight there is no alert yet" || fail "hub: one day rc=$RC $(cat "$d/err")"
+  T=$((NOW + DAY + 1)) run "$d" "${on[@]}"
+  [[ $RC == 1 && "$(since "$d")" == "$NOW" && "$(grep -c 'state=warn firing=hub_failed_age .*event=change' "$d/err")" == 1 && "$(nnotify "$d")" == 1 && "$(wc -l < "$d/sink.env")" == 1 ]] \
+    && jq -e --argjson n "$NOW" '.hub == {queue_failed_depth: 1, failed_since_epoch: $n} and (.conditions[] | select(.name == "hub_failed_age") | [.firing, .severity, .value, .threshold, (.detail | test("queue_failed_depth.*now 1"))]) == [true, "warn", 86401, 86400, true]' "$d"/sink.in.* >/dev/null \
+    && check "hub: a count above 0 for more than a day warns: exit 1, one toast, one sink call with the count" || fail "hub: persistent rc=$RC $(cat "$d/err")"
+  T=$((NOW + DAY + 900)) run "$d" "${on[@]}"
+  [[ $RC == 1 && "$(grep -c 'event=none' "$d/err")" == 1 && "$(nnotify "$d")" == 1 ]] && check "hub: the lasting warn is not repeated on the next run" || fail "hub: repeat rc=$RC $(cat "$d/err")"
+
+  # the hub stops answering while the condition fires: neither a recovery nor a forgotten first sight
+  hubdown; T=$((NOW + DAY + 1800)) run "$d" "${on[@]}"
+  [[ $RC == 1 && "$(since "$d")" == "$NOW" && "$(grep -c 'firing=hub_failed_age .*hub_failed=- .*event=none' "$d/err")" == 1 && "$(nnotify "$d")" == 1 ]] && check "hub: an unreachable hub does not read as a recovery" || fail "hub: unreachable while firing rc=$RC $(cat "$d/err")"
+  T=$((NOW + DAY + 1800)) run "$d" "${on[@]}" -- --status
+  [[ "$(cval "$d" hub_failed_age)" == unknown && "$(skipped "$d" hub_failed_age:unreachable)" == true && "$(jq -c .hub.queue_failed_depth "$d/out")" == null ]] && check "hub: the carried condition has value unknown" || fail "hub: carried $(cat "$d/out")"
+
+  # a count of 0 clears the first sight; a later count starts again
+  hubup "$d" || return
+  on[0]="MEMOIRE_BASE_URL=$HUB"
+  hubsays "$d" 0; T=$((NOW + DAY + 2700)) run "$d" "${on[@]}"
+  [[ $RC == 0 && "$(since "$d")" == null && "$(grep -c 'hub_failed=0 .*event=recovered' "$d/err")" == 1 ]] && check "hub: a count of 0 clears the first sight and recovers" || fail "hub: zero rc=$RC $(cat "$d/err")"
+  hubsays "$d" 2; T=$((NOW + 3 * DAY)) run "$d" "${on[@]}"
+  [[ $RC == 0 && "$(since "$d")" == "$((NOW + 3 * DAY))" ]] && check "hub: a new count after a 0 starts from its own first sight" || fail "hub: restart rc=$RC $(cat "$d/err")"
+  T=$NOW run "$d" "${on[@]}"
+  [[ $RC == 0 && "$(since "$d")" == "$NOW" ]] && check "hub: a first sight ahead of a clock that was set back starts again" || fail "hub: clock back rc=$RC since=$(since "$d")"
+
+  # no usable count: skipped, the first sight kept, the local checks still speak
+  : > "$d/mh/queue/failed/1-x.json"
+  while IFS='|' read -r c want body; do
+    printf '%s' "$c" > "$d/hub.code"; printf '%s' "$body" > "$d/hub.body"
+    T=$((NOW + 60)) run "$d" "${on[@]}"; local rc=$RC line; line="$(cat "$d/err")"
+    T=$((NOW + 60)) run "$d" "${on[@]}" -- --status
+    [[ $rc == 1 && "$line" == *" firing=failed_items "* && "$line" == *" hub_failed=- "* && "$(since "$d")" == "$NOW" && "$(skipped "$d" "hub_failed_age:$want")" == true && "$(fire "$d")" == failed_items && "$(grep -c . "$d/err")" == 1 ]] \
+      && ! grep -q "$secret" "$d/err" "$d/out" && check "hub: HTTP $c with '${body:0:40}' is skipped ($want), the local checks go on" || fail "hub: HTTP $c '$body' rc=$rc $line $(cat "$d/out" "$d/err")"
+  done <<EOB
+200|unreachable|hunter2-SECRET not json
+200|unreachable|{"queue_failed_depth":4,"note":"hunter2-SECRET
+200|unreachable|["hunter2-SECRET"]
+200|unreachable|
+500|unreachable|{"queue_failed_depth":4}
+401|unreachable|{"error":"hunter2-SECRET"}
+200|no-count|{"status":"ok"}
+200|no-count|{"queue_failed_depth":null}
+200|no-count|{"queue_failed_depth":"08"}
+200|no-count|{"queue_failed_depth":-1}
+200|no-count|{"queue_failed_depth":{"hunter2-SECRET":1}}
+EOB
+  rm -f "$d/hub.code" "$d/mh/queue/failed/1-x.json"
+
+  # the switches and the threshold
+  hubsays "$d" 5; : > "$d/hub.log"
+  T=$((NOW + 61)) run "$d" "${on[@]}" MEMOIRE_HEALTH_HUB_FAILED_S=60 -- --status
+  [[ $RC == 1 && "$(cval "$d" hub_failed_age)" == 61 ]] && check "hub: MEMOIRE_HEALTH_HUB_FAILED_S sets the threshold" || fail "hub: threshold rc=$RC $(cat "$d/out")"
+  T=$((NOW + 61)) run "$d" "${on[@]}" MEMOIRE_HEALTH_HUB_FAILED_S=0 -- --status
+  [[ $RC == 0 && "$(grep -c 'invalid_knobs=MEMOIRE_HEALTH_HUB_FAILED_S' "$d/err")" == 1 ]] && check "hub: an invalid threshold falls back to one day" || fail "hub: invalid threshold rc=$RC $(cat "$d/err")"
+  T=$((NOW + 61)) run "$d" "${on[@]}" MEMOIRE_HEALTH_CLOCK=0 -- --status
+  [[ $RC == 0 && "$(jq -c .hub.queue_failed_depth "$d/out")" == 5 ]] && check "hub: the count is read with the clock check off" || fail "hub: clock off $(cat "$d/out")"
+  T=$((NOW + 61)) run "$d" "${on[@]}" MEMOIRE_HEALTH_HUB_FAILED=0 -- --status
+  [[ $RC == 0 && "$(skipped "$d" hub_failed_age:disabled)" == true && "$(jq -c .hub.queue_failed_depth "$d/out")" == null ]] && check "hub: MEMOIRE_HEALTH_HUB_FAILED=0 switches it off" || fail "hub: switch $(cat "$d/out")"
+
+  # a configured bearer reaches the hub and nothing else
+  echo default-"$secret" > "$d/mh/token"; printf 'file-%s\r\n' "$secret" > "$d/tok"
+  : > "$d/hub.log"; rm -f "$d"/sink.in.* "$d/notify.log" "$d/curl.argv"
+  T=$((NOW + DAY + 2)) run "$d" "${on[@]}" MEMOIRE_API_TOKEN="env-$secret" MEMOIRE_TOKEN_FILE="$d/tok"; c=$RC; cat "$d/err" > "$d/all"
+  T=$((NOW + DAY + 2)) run "$d" "${on[@]}" MEMOIRE_TOKEN_FILE="$d/tok" -- --status; c="$c$RC"; cat "$d/out" "$d/err" >> "$d/all"
+  T=$((NOW + DAY + 2)) run "$d" "${on[@]}" MEMOIRE_TOKEN_FILE="$d/none" -- --status; c="$c$RC"; cat "$d/out" "$d/err" >> "$d/all"
+  [[ $c == 111 && "$(cut -d' ' -f2- "$d/hub.log" | paste -sd'|')" == "auth=Bearer env-$secret|auth=Bearer file-$secret|auth=-" ]] \
+    && check "hub: MEMOIRE_API_TOKEN, else MEMOIRE_TOKEN_FILE, is sent as a bearer; \$MEMOIRE_HOME/token never is" || fail "hub: bearer rc=$c $(cat "$d/hub.log")"
+  hubdown; T=$((NOW + DAY + 3)) run "$d" "${on[@]}" MEMOIRE_API_TOKEN="env-$secret"; cat "$d/out" "$d/err" >> "$d/all"
+  [[ "$(wc -l < "$d/curl.argv")" == 4 && -s "$d/notify.log" ]] && ! grep -q "$secret" "$d/all" "$d/curl.argv" "$d/notify.log" "$d/mh/health-state.json" "$d"/sink.in.* \
+    && check "hub: the bearer is in no argument, log line, status, state file, toast or sink payload" || fail "hub: bearer leak $(grep -l "$secret" "$d/all" "$d/curl.argv" "$d/notify.log" "$d/mh/health-state.json" "$d"/sink.in.*)"
 }
 
 # ---- state machine + desktop ---------------------------------------------------------------
@@ -798,7 +936,7 @@ EOP
   [[ $RC == 1 && "$(bdv "$d" scanned)/$(bdv "$d" top)" == "0/-" ]] && check "breakdown: a backlog that is all inflight logs an empty breakdown of pending" || fail "breakdown: inflight rc=$RC $(cat "$d/err")"
 }
 
-LANES=(conditions forwarder units clock state desktop sink knobs status own cost r2 r3 breakdown timer)
+LANES=(conditions forwarder units clock hub state desktop sink knobs status own cost r2 r3 breakdown timer)
 (( $# )) && LANES=("$@")
 for t in "${LANES[@]}"; do
   if declare -F "t_$t" >/dev/null; then "t_$t"; else fail "no such lane: $t"; fi

@@ -2005,11 +2005,11 @@ do the acpx route reads as a gap. Test: `make test-core` (the coverage-test.sh l
 `scripts/memoire-capture-health.sh` is the check that replaced the session-start
 CAPTURE BACKLOG, TRANSPORT DEAD and CLOCK ALERT blocks as the way a client's
 stuck or dead capture reaches the operator (MISSING #19). It runs from a user
-timer, outside any session, holds no credential, and takes about 50 ms with the
+timer, outside any session, needs no credential, and takes about 50 ms with the
 systemctl calls stubbed (`systemctl --user` adds a few milliseconds per call).
 
 **What is checked.** Each condition has a value and a threshold; it fires when
-the value reaches the threshold.
+the value reaches the threshold (`hub_failed_age`: when it exceeds it).
 
 | Condition | Fires when | Severity | Knob (default) |
 |---|---|---|---|
@@ -2023,6 +2023,7 @@ the value reaches the threshold.
 | `unit_failed` | the service of an enabled capture tick timer failed at its last run (`Result` not `success`), whatever the timer's own state | warn | none |
 | `home_unwritable` | the state file under `$MEMOIRE_HOME` cannot be written (alert mode only; value = the path, detail = the error); see "State file" below | warn | none |
 | `clock_skew` | hub `/v1/health` `clock_skew_future_events` rose since the previous run (value = the increase) | warn | `MEMOIRE_HEALTH_CLOCK` (1; 0 skips) |
+| `hub_failed_age` | hub `/v1/health` `queue_failed_depth` has been above 0 for more than S seconds (value = seconds since it was first seen above 0) | warn | `MEMOIRE_HEALTH_HUB_FAILED_S` (86400), `MEMOIRE_HEALTH_HUB_FAILED` (1; 0 skips) |
 
 The depth, age and dead thresholds are the injector's, under its names. The
 forwarder conditions need `forward-status.json`; on a hub, which has none, they
@@ -2073,13 +2074,32 @@ answers again the real state takes over. A unit that was not firing is not
 raised by an unknown. A `list-timers` that fails without timing out adds
 `units:list-timers-failed` to `skipped`.
 
-The clock read is one unauthenticated `GET <MEMOIRE_BASE_URL>/v1/health`,
-bounded to 3 s. It is skipped when `MEMOIRE_BASE_URL` is unset, and an
-unreachable hub is skipped, not an alert. The hub's count is a lifetime count
-that never goes down by itself, so the condition fires only on a run where the
+The two hub checks share one `GET <MEMOIRE_BASE_URL>/v1/health`, bounded to 3 s.
+It is skipped when `MEMOIRE_BASE_URL` is unset or both checks are off, and an
+unreachable hub is skipped, not an alert. The endpoint is public, so the GET
+carries no credential unless one is configured for it, for a hub behind an
+authenticating proxy: `MEMOIRE_API_TOKEN`, else the first line of the file named by
+`MEMOIRE_TOKEN_FILE`, is sent as a bearer. It is never printed and never in an
+argument list, and `$MEMOIRE_HOME/token` is not picked up by itself.
+
+`clock_skew`: the hub's count is a lifetime count that never goes down by itself,
+so the condition fires only on a run where the
 count is higher than the one stored in `health-state.json` (`clock_skew_seen`) by
 the previous run, and clears on the next run if it did not rise again. A first
 run (no stored value) seeds it and does not alert; `--status` never writes it.
+
+`hub_failed_age` is about events that were delivered: the hub accepted them,
+could not ingest them and holds them in its own `queue/failed`, so every client's
+queue looks healthy. Every run logs the count (`hub_failed=<n>`, `-` when it was not
+read) and puts it in the JSON (`hub.queue_failed_depth`). The hub gives a count and
+no age, so the check keeps the time it first saw a count above 0 in
+`health-state.json` (`hub_failed_since`) and warns once that is more than a day
+old. Only a count of 0 clears it: a count that changes without reaching 0 keeps the
+first time, and so does a run that gets no count (`skipped` then names
+`hub_failed_age:unreachable`, or `hub_failed_age:no-count` for a body without the
+number). A hub that stops answering while the condition fires is not a recovery:
+the condition stays firing with value `unknown`. What to do about the items:
+"Failed-queue TTL" and the hub's `queue/failed/*.error.json`.
 
 **Knobs** come from the process environment or `$MEMOIRE_HOME/capture-tick.env`
 (last assignment wins; the file wins over the environment when it carries the
@@ -2128,7 +2148,7 @@ else falls back to its default and is named in the log line (`invalid_knobs=`).
   (`sink=failed:<rc>`, `sink=timeout`, `sink=not-executable`) and never fatal.
   Nothing else is built for Alertmanager: this is the seam.
 - Log: one line per run on stderr, so in the journal under the timer:
-  `memoire-capture-health: state=warn firing=backlog_age pending_total=3 oldest_s=700 failed=0 prev=ok event=change notify=sent sink=none ms=48`.
+  `memoire-capture-health: state=warn firing=backlog_age pending_total=3 oldest_s=700 failed=0 hub_failed=0 prev=ok event=change notify=sent sink=none ms=48`.
   A run where `backlog_depth` fires logs a second line, below.
 
 **What a backlog is made of.** Pending files drain before anyone can look at
@@ -2187,6 +2207,7 @@ sink. Fields (all always present):
 | `conditions` | array of object | every condition evaluated, firing or not: `name` (string), `firing` (bool), `severity` (`warn` or `critical`), `value` and `threshold` (number or string), `detail` (string) |
 | `queue` | object | `pending` (pending files only), `inflight`, `pending_total` (pending plus inflight, the count `backlog_depth` tests and the log's `pending_total=`), `oldest_pending_age_s` (age over pending plus inflight), `failed`, all numbers |
 | `forwarder` | object | `present` (bool), `consecutive_failures`, `last_success_epoch` (numbers) |
+| `hub` | object | `queue_failed_depth` (the hub's count, or `null` when it was not read), `failed_since_epoch` (when it was first seen above 0, or `null`) |
 | `units` | object | unit name to `active`, `inactive`, `failed`, `activating`..., `unknown`, `disabled` or `not-installed` |
 | `skipped` | array of string | checks not run and why |
 
@@ -2217,12 +2238,13 @@ Poster rules:
    example on a periodic signal it receives from elsewhere, or on a client it
    expects to hear from and does not.
 7. `recovered` is true: the check does not send one while a unit condition's
-   manager did not answer (those conditions stay firing as `unknown`, see
-   Units checked), nor on a failed state write.
+   manager did not answer or the hub did not give its failed count (those
+   conditions stay firing as `unknown`, see Units checked and `hub_failed_age`),
+   nor on a failed state write.
 
 Such a poster is written outside this repository.
 
-**Install** (user units, no credential, from the main checkout):
+**Install** (user units, no credential needed, from the main checkout):
 
 ```bash
 scripts/capture-health-timer.sh install     # *:0/15, Persistent, RandomizedDelaySec=120
@@ -2244,7 +2266,8 @@ JSON object and alerts nothing and writes nothing:
 - `cleared`: conditions firing at the previous run and not now, read from
   `health-state.json`; `remind_s`.
 - `queue`: `pending`, `inflight`, `pending_total`, `oldest_pending_age_s`, `failed`. `forwarder`:
-  `present`, `consecutive_failures`, `last_success_epoch`. `units`: per unit,
+  `present`, `consecutive_failures`, `last_success_epoch`. `hub`:
+  `queue_failed_depth`, `failed_since_epoch`. `units`: per unit,
   its systemd active state as reported (`active`, `inactive`, `failed`,
   `activating`...), or `unknown` (a timed-out call), `disabled`, `not-installed`.
 - `skipped`: checks not run and why (`forward_status:absent`,

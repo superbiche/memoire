@@ -11,9 +11,9 @@ set -euo pipefail
 #   scripts/capture-health-timer.sh install     # write + enable the service/timer
 #   scripts/capture-health-timer.sh start|stop|status|run-once|uninstall
 #
-# The check body holds NO credential: it reads the local queue, the forwarder's
-# forward-status.json and systemd user unit state, and makes at most one
-# unauthenticated GET of the hub's /v1/health. Knobs (thresholds, reminder
+# The check needs NO credential: it reads the local queue, the forwarder's
+# forward-status.json and systemd user unit state, and makes at most one GET of
+# the hub's public /v1/health. Knobs (thresholds, reminder
 # interval, MEMOIRE_HEALTH_SINK) come from the OPTIONAL EnvironmentFile
 # (~/.memoire/capture-tick.env), so the unit never has to be edited to retune.
 # The service exits 1 (warn) or 2 (critical) when a condition holds; the unit

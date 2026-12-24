@@ -6,9 +6,10 @@ set -uo pipefail
 # memoire-capture-health.sh — one check of a client's capture path, run by the
 # memoire-capture-health user timer (MISSING #19). Session-start injection is
 # off by default, so nothing else announces a stuck or dead forwarding queue.
-# No credential, no write to the queue, no call to the hub except one optional
-# unauthenticated GET of /v1/health. Local reads only: the file queue, the
-# forwarder's forward-status.json, systemd user unit state.
+# No write to the queue, no call to the hub except one optional GET of
+# /v1/health, a public endpoint: a bearer goes out only when one is configured
+# below. Everything else is a local read: the file queue, the forwarder's
+# forward-status.json, systemd user unit state.
 #
 # Usage:
 #   memoire-capture-health.sh            evaluate, alert on a state change or reminder
@@ -27,9 +28,13 @@ set -uo pipefail
 #   MEMOIRE_HEALTH_FAIL_N             10     forwarder consecutive failures -> warn
 #   MEMOIRE_HEALTH_STALE_S            1800   age of last forward success, queue non-empty -> warn
 #   MEMOIRE_HEALTH_GRACE_S            120    oldest pending age below which the stale test is silent
-#   MEMOIRE_HEALTH_CLOCK              1      0 skips the hub clock-skew read
+#   MEMOIRE_HEALTH_CLOCK              1      0 skips the hub clock-skew check
+#   MEMOIRE_HEALTH_HUB_FAILED         1      0 skips the hub failed-queue check
+#   MEMOIRE_HEALTH_HUB_FAILED_S       86400  the hub's queue_failed_depth above 0 for longer than this (s) -> warn
 #   MEMOIRE_HEALTH_SYSTEMCTL_TIMEOUT_S 5     bound on each systemctl call; the first timeout stops all further calls
-#   MEMOIRE_BASE_URL                  (none) hub URL for the clock-skew read; unset skips it
+#   MEMOIRE_BASE_URL                  (none) hub URL for the two hub checks; unset skips them
+#   MEMOIRE_API_TOKEN                 (none) bearer for that read, for a hub behind an authenticating proxy
+#   MEMOIRE_TOKEN_FILE                (none) file with that bearer, when MEMOIRE_API_TOKEN is unset
 # Alerting:
 #   MEMOIRE_HEALTH_REMIND_S           21600  reminder interval while a condition persists
 #   MEMOIRE_HEALTH_SINK               (none) executable run with the status JSON on stdin
@@ -110,8 +115,11 @@ cfg_int GRACE_S MEMOIRE_HEALTH_GRACE_S 120
 cfg_int REMIND_S MEMOIRE_HEALTH_REMIND_S 21600
 cfg_int SINK_TIMEOUT_S MEMOIRE_HEALTH_SINK_TIMEOUT_S 10
 cfg_int SCTL_T MEMOIRE_HEALTH_SYSTEMCTL_TIMEOUT_S 5
+cfg_int LASTING_S MEMOIRE_HEALTH_HUB_FAILED_S 86400
 CLOCK_ON="$(cfg MEMOIRE_HEALTH_CLOCK)"
 [[ "$CLOCK_ON" == 0 || "$CLOCK_ON" == off || "$CLOCK_ON" == false ]] && CLOCK_ON=0 || CLOCK_ON=1
+HUB_FAILED_ON="$(cfg MEMOIRE_HEALTH_HUB_FAILED)"
+[[ "$HUB_FAILED_ON" == 0 || "$HUB_FAILED_ON" == off || "$HUB_FAILED_ON" == false ]] && HUB_FAILED_ON=0 || HUB_FAILED_ON=1
 BASE_URL="$(cfg MEMOIRE_BASE_URL)"
 SINK="$(cfg MEMOIRE_HEALTH_SINK)"
 [[ -n "$INVALID" ]] && kv invalid_knobs "$INVALID"
@@ -152,7 +160,7 @@ sc_active() {
 STATE_CANDS=("$STATE_FILE")
 [[ -n "${XDG_RUNTIME_DIR:-}" ]] && STATE_CANDS+=("${XDG_RUNTIME_DIR%/}/memoire-health-state.json")
 STATE_CANDS+=("${TMPDIR:-/tmp}/memoire-health-state-${UID}.json")
-PREV=none; PREV_FP=""; PREV_ALERT=0; PSKEW=""; PREV_UPD=-1
+PREV=none; PREV_FP=""; PREV_ALERT=0; PSKEW=""; PHUB_SINCE=""; PREV_UPD=-1
 for sf in "${STATE_CANDS[@]}"; do
   [[ -r "$sf" ]] || continue
   # A fallback lives in a shared directory: only a regular file of our own,
@@ -160,15 +168,16 @@ for sf in "${STATE_CANDS[@]}"; do
   if [[ "$sf" != "$STATE_FILE" ]]; then
     [[ -L "$sf" || ! -f "$sf" || ! -O "$sf" ]] && continue
   fi
-  p=""; pfp=""; pa=""; pskew=""; pu=""
-  IFS=$'\x1f' read -r p pfp pa pskew pu < <(jq -r '[(.state // ""), (.firing // ""), ((.last_alert_epoch // 0) | tostring), ((.clock_skew_seen // "") | tostring), ((.updated_epoch // 0) | tostring)] | join("\u001f")' "$sf" 2>/dev/null) || p=""
+  p=""; pfp=""; pa=""; pskew=""; phub=""; pu=""
+  IFS=$'\x1f' read -r p pfp pa pskew phub pu < <(jq -r '[(.state // ""), (.firing // ""), ((.last_alert_epoch // 0) | tostring), ((.clock_skew_seen // "") | tostring), ((.hub_failed_since // "") | tostring), ((.updated_epoch // 0) | tostring)] | join("\u001f")' "$sf" 2>/dev/null) || p=""
   # A fallback dated more than 300 s ahead of now (a stepped clock, a test run)
   # is ignored: it would otherwise win over the home for ever. The home file is
   # ours alone and is read whatever its date.
   if [[ "$sf" != "$STATE_FILE" && "$pu" =~ ^[0-9]+$ ]] && (( pu > NOW + 300 )); then continue; fi
   if [[ "$p" == ok || "$p" == warn || "$p" == critical ]] && [[ "$pa" =~ ^[0-9]+$ && "$pu" =~ ^[0-9]+$ ]] && (( pu > PREV_UPD )); then
-    PREV="$p"; PREV_FP="$pfp"; PREV_ALERT="$pa"; PREV_UPD="$pu"; PSKEW=""
+    PREV="$p"; PREV_FP="$pfp"; PREV_ALERT="$pa"; PREV_UPD="$pu"; PSKEW=""; PHUB_SINCE=""
     [[ "$pskew" =~ ^[0-9]+$ ]] && PSKEW="$pskew"
+    [[ "$phub" =~ ^[1-9][0-9]{0,11}$ ]] && PHUB_SINCE="$phub"
   fi
 done
 
@@ -460,25 +469,69 @@ else
   skip units:no-systemctl
 fi
 
-# Hub clock skew: one short unauthenticated GET, fail-open.
+# Hub: one short GET of /v1/health for both hub checks, fail-open. HUB_WHY says
+# why there is no answer; a count the body does not give as a number is "null".
+HUB_WHY=""; HUB_SKEW=""; HUB_DEPTH=""
+hub_get() { # the body on stdout. The bearer travels in a header file, never argv.
+  local token file
+  token="$(cfg MEMOIRE_API_TOKEN)"
+  if [[ -z "$token" ]]; then
+    file="$(cfg MEMOIRE_TOKEN_FILE)"
+    [[ -n "$file" && -f "$file" && -r "$file" ]] && token="$(head -n 1 -- "$file" 2>/dev/null)"
+  fi
+  token="${token//[$' \t\r\n']/}"
+  if [[ -n "$token" ]]; then
+    timeout -k 1 5 curl -sf -H @<(printf 'Authorization: Bearer %s\n' "$token") -m 3 "${BASE_URL%/}/v1/health"
+  else
+    timeout -k 1 5 curl -sf -m 3 "${BASE_URL%/}/v1/health"
+  fi 2>/dev/null
+}
+if [[ -z "$BASE_URL" ]]; then HUB_WHY=no-base-url
+elif ! command -v curl >/dev/null 2>&1; then HUB_WHY=no-curl
+elif [[ "$CLOCK_ON" == 1 || "$HUB_FAILED_ON" == 1 ]]; then
+  IFS=$'\x1f' read -r answered HUB_SKEW HUB_DEPTH < <(hub_get | jq -r 'objects
+    | ["ok", (.clock_skew_future_events, .queue_failed_depth | numbers // null | tostring)] | join("\u001f")' 2>/dev/null)
+  [[ "${answered:-}" == ok ]] || HUB_WHY=unreachable
+fi
+
 SKEW_SEEN="$PSKEW"
 if [[ "$CLOCK_ON" == 0 ]]; then
   skip clock_skew:disabled
-elif [[ -z "$BASE_URL" ]]; then
-  skip clock_skew:no-base-url
-elif ! command -v curl >/dev/null 2>&1; then
-  skip clock_skew:no-curl
+elif [[ -n "$HUB_WHY" ]]; then
+  skip "clock_skew:$HUB_WHY"
+elif [[ "$HUB_SKEW" =~ ^[0-9]+$ ]]; then
+  # The hub's count is a lifetime count: alert on an increase since the
+  # previous run only; the first run seeds the value.
+  SKEW_SEEN="$HUB_SKEW"; d=0
+  if [[ "$PSKEW" =~ ^[0-9]+$ ]] && (( HUB_SKEW > PSKEW )); then d=$(( HUB_SKEW - PSKEW )); fi
+  f=0; (( d >= 1 )) && f=1
+  cond clock_skew "$f" warn "$d" 1 "new hub events whose occurred_at is ahead of received_at since the previous run (lifetime count $HUB_SKEW; a producer clock is wrong)"
 else
-  skew="$(timeout -k 1 5 curl -sf -m 3 "${BASE_URL%/}/v1/health" 2>/dev/null | jq -r '.clock_skew_future_events' 2>/dev/null)" || skew=""
-  if [[ "$skew" =~ ^[0-9]+$ ]]; then
-    # The hub's count is a lifetime count: alert on an increase since the
-    # previous run only; the first run seeds the value.
-    SKEW_SEEN="$skew"; d=0
-    if [[ "$PSKEW" =~ ^[0-9]+$ ]] && (( skew > PSKEW )); then d=$(( skew - PSKEW )); fi
-    f=0; (( d >= 1 )) && f=1
-    cond clock_skew "$f" warn "$d" 1 "new hub events whose occurred_at is ahead of received_at since the previous run (lifetime count $skew; a producer clock is wrong)"
+  skip clock_skew:unreachable
+fi
+
+# Events the hub accepted and could not ingest: this client's queue is empty and
+# healthy while they sit in the hub's queue/failed. The hub gives a count, not an
+# age, so the state file keeps when it was first seen above 0; only a count of 0
+# clears that. A count is ordinary while someone looks at it: warn when it lasts.
+HUB_SINCE="$PHUB_SINCE"
+if [[ "$HUB_FAILED_ON" == 0 ]]; then
+  HUB_DEPTH=""; skip hub_failed_age:disabled
+elif [[ -z "$HUB_WHY" && "$HUB_DEPTH" =~ ^[0-9]{1,15}$ ]]; then
+  v=0
+  if (( HUB_DEPTH == 0 )); then HUB_SINCE=""
   else
-    skip clock_skew:unreachable
+    # A first sight dated ahead of now (a clock set back) starts again.
+    if [[ -z "$HUB_SINCE" ]] || (( HUB_SINCE > NOW )); then HUB_SINCE="$NOW"; fi
+    v=$(( NOW - HUB_SINCE ))
+  fi
+  f=0; (( v > LASTING_S )) && f=1
+  cond hub_failed_age "$f" warn "$v" "$LASTING_S" "seconds since the hub queue_failed_depth was first seen above 0 (now $HUB_DEPTH: events the hub accepted and could not ingest)"
+else
+  HUB_DEPTH=""; skip "hub_failed_age:${HUB_WHY:-no-count}"
+  # No answer is not a recovery (same rule as the units).
+  if [[ "$HUB_WHY" != no-base-url ]] && was_firing hub_failed_age; then
+    cond hub_failed_age 1 warn unknown "$LASTING_S" "the hub did not give its queue_failed_depth; carried from the previous run"
   fi
 fi
 
@@ -507,6 +560,7 @@ STATUS="$(jq -nc --arg state "$STATE" --arg host "$HOST" --arg time "$ISO" --arg
   --argjson remind "$REMIND_S" \
   --argjson pending "$PENDING_ONLY" --argjson inflight "$INFLIGHT" --argjson ptotal "$PENDING" --argjson age "$OLDEST_AGE" --argjson failed "$FAILED" \
   --argjson fpresent "$FWD_PRESENT" --argjson ffails "$FWD_FAILS" --argjson flast "$FWD_LAST" \
+  --argjson hdepth "${HUB_DEPTH:-null}" --argjson hsince "${HUB_SINCE:-null}" \
   --argjson units "$UNITS_JSON" '
   {state: $state, host: $host, time: $time, time_epoch: $epoch, memoire_home: $home,
    firing: ($firing | split(",") | map(select(length > 0))),
@@ -517,12 +571,13 @@ STATUS="$(jq -nc --arg state "$STATE" --arg host "$HOST" --arg time "$ISO" --arg
       value: (.[3] | tonumber? // .), threshold: (.[4] | tonumber? // .), detail: .[5]})),
    queue: {pending: $pending, inflight: $inflight, pending_total: $ptotal, oldest_pending_age_s: $age, failed: $failed},
    forwarder: {present: $fpresent, consecutive_failures: $ffails, last_success_epoch: $flast},
+   hub: {queue_failed_depth: $hdepth, failed_since_epoch: $hsince},
    units: $units,
    skipped: ($skipped | split(",") | map(select(length > 0)))}')" || own_error "status-build-failed"
 
 kv state "$STATE"
 kv firing "${FIRING:--}"
-kv pending_total "$PENDING"; kv oldest_s "$OLDEST_AGE"; kv failed "$FAILED"
+kv pending_total "$PENDING"; kv oldest_s "$OLDEST_AGE"; kv failed "$FAILED"; kv hub_failed "${HUB_DEPTH:--}"
 
 finish() { emit_log; case "$STATE" in critical) exit 2 ;; warn) exit 1 ;; *) exit 0 ;; esac; }
 
@@ -550,8 +605,8 @@ fi
 # a warn on every run.
 LAST_ALERT="$PREV_ALERT"; [[ -n "$EVENT" ]] && LAST_ALERT="$NOW"
 STATE_UNKNOWN=0
-if [[ -n "$WRITE_TO" ]] && tmp="$WRITE_TO.tmp.$$" && ( umask 077; jq -nc --arg state "$STATE" --arg firing "$FIRING" --argjson since "$NOW" --argjson la "$LAST_ALERT" --argjson skew "${SKEW_SEEN:-null}" \
-     '{state: $state, firing: $firing, updated_epoch: $since, last_alert_epoch: $la, clock_skew_seen: $skew}' >| "$tmp" ) 2>/dev/null \
+if [[ -n "$WRITE_TO" ]] && tmp="$WRITE_TO.tmp.$$" && ( umask 077; jq -nc --arg state "$STATE" --arg firing "$FIRING" --argjson since "$NOW" --argjson la "$LAST_ALERT" --argjson skew "${SKEW_SEEN:-null}" --argjson hub "${HUB_SINCE:-null}" \
+     '{state: $state, firing: $firing, updated_epoch: $since, last_alert_epoch: $la, clock_skew_seen: $skew, hub_failed_since: $hub}' >| "$tmp" ) 2>/dev/null \
    && chmod 600 "$tmp" 2>/dev/null && command mv -f "$tmp" "$WRITE_TO" 2>/dev/null; then
   # The home holds the state again: a fallback left behind must not outlive it
   # (it would give one spurious recovery after a wiped home or a reinstall).
