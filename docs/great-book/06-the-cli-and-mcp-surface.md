@@ -199,6 +199,10 @@ sweep of chapter 3 — manual tooling, built when a sweep is actually being run.
 `services/api/cmd/searchcompare` is a one-off evidence harness for comparing
 search ranking across engines.
 
+`memoire-api` starts the service only when it is called with no argument at all.
+`--version` and `--help` print and exit 0; any other flag or argument is refused on
+stderr with exit code 2. None of the three opens the database or touches the queue.
+
 Three habits recur across these tools:
 
 **Destructive tools are dry-run by default and double-gated.** `memoire-purge` and

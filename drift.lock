@@ -33,7 +33,7 @@ sig = "b737686aa72783e9"
 [[bindings]]
 doc = "docs/ARCHITECTURE.md"
 target = "services/api/cmd/api/main.go"
-sig = "77e049673dd59461"
+sig = "c1db83c7b05e20ee"
 
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"

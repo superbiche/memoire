@@ -21,6 +21,12 @@ import (
 )
 
 func main() {
+	// First, before any configuration is read: everything below creates state
+	// (directories, token, database) and drains the queue.
+	if done, code := handleArgs(os.Args[1:], os.Stdout, os.Stderr); done {
+		os.Exit(code)
+	}
+
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	cfg, err := config.Load()
