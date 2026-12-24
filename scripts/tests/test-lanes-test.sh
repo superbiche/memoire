@@ -59,4 +59,18 @@ for t in test-core test-ops; do
   [[ " $deps " == *" $t "* ]] || fail "make test does not depend on $t"
 done
 
+# 5. The PostgreSQL lane runs every Go test of the API: one `go test` over the
+# whole tree, without a flag that leaves tests out. A Go file that reads
+# MEMOIRE_TEST_PG_URL anywhere else would never see a server. CI runs that lane.
+pg_recipe="$(sed -n '/^test-pg:/,/^$/p' Makefile)"
+[[ "$(grep -c 'go test' <<<"$pg_recipe")" -eq 1 ]] || fail "test-pg must be a single go test"
+grep -qE 'MEMOIRE_TEST_PG_URL=.* go test .*\./services/api/\.\.\.( |$)' <<<"$pg_recipe" ||
+  fail "test-pg does not run all of ./services/api/... with MEMOIRE_TEST_PG_URL"
+grep -qE -- ' --?(test\.)?(run|skip|short|list)\b' <<<"$pg_recipe" &&
+  fail "test-pg leaves tests out (-run, -skip, -short or -list)"
+outside="$(grep -rl --include='*.go' --exclude-dir=node_modules --exclude-dir=tmp MEMOIRE_TEST_PG_URL . |
+  grep -v '^\./services/api/' || true)"
+[[ -z "$outside" ]] || fail "PostgreSQL tests outside services/api, which test-pg does not reach: $outside"
+grep -qE '^ +run: make test-pg$' .github/workflows/ci.yml || fail "CI does not run make test-pg"
+
 echo "test-lanes-test: OK"

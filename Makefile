@@ -339,14 +339,13 @@ pg-replay:
 pg-diff:
 	@MEMOIRE_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" ./bin/memoire-pgshadow diff -out tmp/pg-parity-$$(date -u +%Y%m%dT%H%M%SZ).md $(ARGS)
 
-# Dialect-seam conformance battery on BOTH engines (memoire:D157): the
-# postgres leg creates and drops a throwaway database on the local shadow.
+# Every Go test of the API with a PostgreSQL server at hand, so that each test
+# gated on MEMOIRE_TEST_PG_URL runs, a new one included: no name filter and no
+# package list (scripts/tests/test-lanes-test.sh holds that). Each test creates
+# and drops its own database on the local shadow.
 # Not part of `make test` (needs podman).
 test-pg: pg-shadow-up
-	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags 'sqlite_fts5' -run 'TestEnginePairConformance|TestPGSchemaTwin|TestPGCollation|TestPGLocaleProvider|TestPGMigrateLock|TestBM25' ./services/api/internal/db/ -count=1 -v
-	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags 'sqlite_fts5' ./services/api/internal/pgshadow/ -count=1
-	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags 'sqlite_fts5' -run 'TestPG' ./services/api/internal/purge/ -count=1 -v
-	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags 'sqlite_fts5' ./services/api/internal/redactderived/ ./services/api/cmd/redactderived/ -count=1
+	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags '$(GO_TAGS)' -count=1 ./services/api/...
 
 # Every Go file of the checkout, new ones included: tests/ holds Go outside the
 # go.work modules, and ignored trees (node_modules, tmp) are not ours to format.
