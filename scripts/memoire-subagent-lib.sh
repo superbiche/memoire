@@ -123,7 +123,7 @@ sa_capture_off() { [[ "$("$RESOLVER" --capture-enabled "$1" 2>/dev/null)" == "of
 sa_project() {
   local p=""
   p="$("$RESOLVER" "$1" 2>/dev/null)" || p=""
-  [[ -n "$p" ]] || p="$(basename "$1" 2>/dev/null)"
+  [[ -n "$p" ]] || p="scratch"
   printf '%s' "$p"
 }
 

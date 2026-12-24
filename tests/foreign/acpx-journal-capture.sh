@@ -346,7 +346,7 @@ exclude_case() {
     fi
   done
   if grep -q -E 'private-proj($|[^-])|link-into-private|link-to-root' "$E/err"; then fail "exclude ($name): the log names an excluded cwd"; fi
-  compare "exclude ($name): sibling kept" "$E/x3.json" full 0 live private-proj-other
+  compare "exclude ($name): sibling kept" "$E/x3.json" full 0 live scratch
   [[ $RC == 0 ]] && check "exclude ($name): rc 0" || fail "exclude ($name): rc=$RC"
 }
 

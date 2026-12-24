@@ -83,13 +83,25 @@ applies, in order:
    `/home/a/b/c`, never `/home/a/bc`. When several entries match, the **longest**
    `paths` string wins — this is why a nested `.../srv-one/apps` entry beats both
    `personal-infra` and the `srv-one` server entry for that subtree.
-4. **Basename fallback** — house convention: capture must never break. Any
-   missing/invalid registry, absent `jq`, or unmatched dir degrades silently to
-   `basename(dir)` — exactly today's behavior.
+   A `scratch: true` entry yields to step 5 for a registered project checked out
+   inside it.
+4. **Project registry** (`LIAISON_PROJECTS_REGISTRY`, default
+   `~/.agents/projects.json`): the longest `path` that holds the dir. The key is the
+   basename of that registered path, so a subdirectory has no key of its own.
+5. **Git origin**: the registered project with the same `remote` (host and path;
+   scheme, user, port and `.git` do not count), else the repository's name.
+6. **`scratch`** — capture must never break, and a directory name is never a project
+   (Fibery #569). An unmatched dir gives this one key; the event keeps the directory.
+   A missing/invalid registry or an absent `jq` only skips the steps that need it.
+
+A dir that is gone (a removed worktree read by a catch-up lane) is answered from the
+note the resolver wrote while it existed (`MEMOIRE_PROJECT_DIRS`, default
+`$MEMOIRE_HOME/project-dirs`), or from the origin the session record kept.
 
 ### Session-home attribution (liaison:D238)
 
-The optional 2nd arg is the session **launch** dir. When present it is
+The optional 2nd arg is the session **launch** dir (`CLAUDE_PROJECT_DIR` in the
+Claude Code hooks, whose `cwd` follows every `cd`). When present it is
 **preferred** over the per-event cwd (1st arg), so a session that roams across
 repos attributes to its home project instead of fragmenting. The per-event cwd
 still rides on each stored event (`events.cwd`); secondary/roaming attribution is

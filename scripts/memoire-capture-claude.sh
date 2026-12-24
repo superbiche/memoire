@@ -15,7 +15,8 @@ QUEUE_BIN="${MEMOIRE_QUEUE_BIN:-$ROOT/bin/memoire-queue}"
 RESOLVER="${MEMOIRE_RESOLVE_PROJECT:-$ROOT/scripts/memoire-resolve-project.sh}"
 
 # Resolve a project id via the shared paths->id resolver (liaison:D238/liaison:D239).
-# Fail-open to basename so a resolver bug never loses a hook capture. Sets
+# Fail-open to the `scratch` key so a resolver bug never loses a hook capture and
+# never makes a project of a directory name (Fibery #569). Sets
 # MRP_KEY plus MRP_ROOT/MRP_SOURCE (resolved root + source, forwarded to the
 # queue writer for server-side identity-conflict detection, liaison:D239 item 4).
 # Globals, not command substitution: a subshell would drop root/source.
@@ -28,9 +29,7 @@ memoire_resolve_v() {
     IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
   fi
   if [[ -z "$MRP_KEY" ]]; then
-    local d="${2:-$1}"
-    MRP_KEY="$(basename "$d" 2>/dev/null)" || MRP_KEY="$d"
-    MRP_ROOT="" MRP_SOURCE=""
+    MRP_KEY="scratch" MRP_ROOT="" MRP_SOURCE=""
   fi
 }
 
@@ -95,7 +94,7 @@ fail-open by default for hook safety; set MEMOIRE_CLAUDE_STRICT=1 in tests.
 
 Options:
   --project NAME          Project name. Defaults to MEMOIRE_PROJECT, else the
-                          shared resolver over the hook cwd (registry id, else basename).
+                          shared resolver over the hook cwd (see memoire-resolve-project.sh).
   --session-id ID         Session id. Defaults to MEMOIRE_SESSION_ID or CLAUDE_CODE_SESSION_ID.
   --event-type TYPE       Event type override.
   --cwd PATH              Working directory metadata. Default: CLAUDE_PROJECT_DIR or current dir.
@@ -169,17 +168,20 @@ if ! jq -e 'type == "object"' "$payload_file" >/dev/null 2>&1; then
 fi
 
 if [[ -z "$PROJECT" ]]; then
-  # For a live CC hook the payload .cwd is the session home (CC does not roam
-  # across projects mid-session), so it doubles as the attribution dir.
+  # The payload .cwd follows every `cd` of the session; CLAUDE_PROJECT_DIR is the
+  # directory it was started in, its home (liaison:D238).
   proj_cwd="$(jq -r '.cwd // .project_dir // empty' "$payload_file")"
   [[ -n "$proj_cwd" ]] || proj_cwd="$CWD_VALUE"
-  memoire_resolve_v "$proj_cwd"
+  memoire_resolve_v "$proj_cwd" "${CLAUDE_PROJECT_DIR:-}"
   PROJECT="$MRP_KEY"
 fi
 
 # Kill-switch gate (applies even when PROJECT came from env/--project: the
 # project override and the capture toggle are orthogonal, liaison:D239 item 6).
-if memoire_capture_off "${proj_cwd:-$CWD_VALUE}"; then
+# Either directory turns capture off: the one the event happened in, or the home.
+if memoire_capture_off "${proj_cwd:-$CWD_VALUE}" \
+   || { [[ -n "${CLAUDE_PROJECT_DIR:-}" && "$CLAUDE_PROJECT_DIR" != "${proj_cwd:-$CWD_VALUE}" ]] \
+        && memoire_capture_off "$CLAUDE_PROJECT_DIR"; }; then
   echo "$(date -Is) capture off (kill switch) cwd=${proj_cwd:-$CWD_VALUE}" >> "$LOG_FILE" 2>/dev/null || true
   exit 0
 fi

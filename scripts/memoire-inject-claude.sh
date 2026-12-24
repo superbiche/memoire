@@ -147,21 +147,23 @@ CWD_VALUE="$(printf '%s' "$HOOK_JSON" | jq -r '.cwd // empty' 2>/dev/null)"
 
 # Attribution must match the capture side (same shared resolver over the hook
 # cwd = session home) so injected context is read from the SAME project id the
-# session's events are written under. Fail-open to basename. Verbose form:
-# MRP_SOURCE drives the liaison:D239 ask-on-missing block below.
+# session's events are written under. Fail-open to `scratch`. Verbose form:
+# MRP_SOURCE drives the liaison:D239 ask-on-missing block below. SHARED_KEY=1: the
+# key is `scratch`, held by every directory nothing identifies.
 MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
 if [[ -n "${MEMOIRE_PROJECT:-}" ]]; then
   PROJECT="$MEMOIRE_PROJECT" MRP_SOURCE="env"
 else
-  out="$("$RESOLVER" --verbose "$CWD_VALUE" 2>/dev/null)" || out=""
+  out="$("$RESOLVER" --verbose "$CWD_VALUE" "${CLAUDE_PROJECT_DIR:-}" 2>/dev/null)" || out=""
   IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
   PROJECT="$MRP_KEY"
   if [[ -z "$PROJECT" ]]; then
-    PROJECT="$(basename "$CWD_VALUE" 2>/dev/null)" || PROJECT="$CWD_VALUE"
-    MRP_SOURCE=""
+    PROJECT="scratch" MRP_SOURCE=""
   fi
 fi
 [[ -n "$PROJECT" ]] || fail_open
+SHARED_KEY=0
+[[ "$MRP_SOURCE" == "scratch" || ( "$PROJECT" == "scratch" && -z "$MRP_SOURCE" ) ]] && SHARED_KEY=1
 
 # Pull mode (pull-based retrieval v0): on projects flagged with
 # `inject_content: false` in the nearest .memoire (or session-level
@@ -190,13 +192,13 @@ if [[ "$CONTENT_ENABLED" != "1" ]]; then
 fi
 
 # liaison:D239 item 3 — ask-on-missing, never blocking: in a git repo without a
-# .memoire file (resolution fell through to basename), carry a one-line
+# .memoire file (the key is a fallback), carry a one-line
 # instruction proposing the file with a suggested key. Key convention: git
 # root relative to a strip-prefix list (MEMOIRE_KEY_PREFIXES, colon-separated,
 # default $HOME/dev), slashes -> dashes. Outside the prefixes: propose without
 # suggesting a conventional key. The decision is the operator's; capture keeps
-# flowing under basename either way, and project-move folds early rows after.
-if [[ "$MRP_SOURCE" == "basename" ]]; then
+# flowing under the fallback key either way, and project-move folds early rows after.
+if [[ "$MRP_SOURCE" == "basename" || "$MRP_SOURCE" == "origin" || "$MRP_SOURCE" == "scratch" ]]; then
   GIT_ROOT="$(git -C "$CWD_VALUE" rev-parse --show-toplevel 2>/dev/null)" || GIT_ROOT=""
   if [[ -n "$GIT_ROOT" ]]; then
     SUGGESTED=""
@@ -275,6 +277,10 @@ if [[ "${MEMOIRE_INJECT_CLOCK_ALERT:-1}" != "0" ]] && CALL_M="$(net_call_timeout
       "$SKEW_COUNT"
   fi
 fi
+
+# The blocks below read what this PROJECT holds. `scratch` is no project: what it
+# holds is other sessions' work, from any directory, a client's included.
+(( SHARED_KEY == 0 )) || exit 0
 
 # Review-backlog header (memoire:D192): one quiet line of push STATE when
 # this project has unreviewed derivation output — "N proposed across M

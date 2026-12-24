@@ -81,8 +81,9 @@ The blocks, in emission order, each with the condition that raises it:
   (600s), or any failed item — the hub cannot see what never arrived (D153).
 - `# [memoire] pull mode — content injection is OFF for this project` — pull
   mode is on; rides instead of the content block.
-- `# [memoire] project identity — no .memoire file in this repo` — resolution
-  fell through to basename in a git repo; proposes a key, operator decides.
+- `# [memoire] project identity — no .memoire file in this repo` — in a git repo
+  whose key came from a fallback step (project registry, origin or `scratch`);
+  proposes a key, operator decides.
 - `# [memoire] CLOCK ALERT — surface this to the operator` —
   `clock_skew_future_events` on `/v1/health` is non-zero (D152).
 - `# [memoire] review backlog — <project>` — unreviewed derivation output,
@@ -125,9 +126,12 @@ capped to the remaining budget, or it does not start.
 **Project scoping is resolved by one shared resolver**,
 `scripts/memoire-resolve-project.sh`, in fixed precedence: `MEMOIRE_PROJECT`,
 the nearest `.memoire` walking up, longest real path-prefix match in the
-registry, then basename as the fail-open fallback; linked worktrees fold to the
-parent checkout (D164). Injection must read the project id capture writes under
-— hence one resolver, not two derivations.
+path registry, the project registry, the git origin, then the one key `scratch`;
+linked worktrees fold to the parent checkout (D164; the chain is in
+[great book chapter 5](great-book/05-the-seams.md)). Injection must read the project
+id capture writes under — hence one resolver, not two derivations. A session under
+`scratch` gets the local blocks and the clock alert only: that key is shared by every
+directory nothing identifies, so what it holds belongs to other sessions.
 
 ## The MCP tool surface and its stability contract
 

@@ -35,7 +35,8 @@ export MEMOIRE_ADDR="127.0.0.1:1"        # dead port: timeline blocks fail open
 export MEMOIRE_PROJECTS_REGISTRY="$TMP/registry.json"
 export MEMOIRE_KEY_PREFIXES="$TMP/dev"
 echo '{"schema":"liaison-memoire-projects/1","projects":{}}' > "$TMP/registry.json"
-unset MEMOIRE_PROJECT MEMOIRE_CAPTURE 2>/dev/null || true
+export LIAISON_PROJECTS_REGISTRY="$TMP/none.json" MEMOIRE_PROJECT_DIRS="$TMP/none/project-dirs"
+unset MEMOIRE_PROJECT MEMOIRE_CAPTURE CLAUDE_PROJECT_DIR 2>/dev/null || true
 
 run_inject() { # cwd -> stdout
   printf '{"cwd":"%s","hook_event_name":"SessionStart","session_id":"s1"}' "$1" \
@@ -83,5 +84,34 @@ out="$(MEMOIRE_PROJECT=forced run_inject "$OUT_REPO")"
 if grep -q 'no .memoire file' <<<"$out"; then
   fail "env override must not ask, got: $out"
 fi
+
+# 7. The `scratch` key is shared by every directory nothing identifies: a session
+# in one of them gets nothing that another left there (Fibery #569). A curl on
+# PATH answers for the hub and records what is asked of it.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/curl" <<CURL
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TMP/asked"
+case "\$*" in *"/v1/health"*) echo '{"clock_skew_future_events":0}' ;;
+  *) echo '{"hits":[{"id":7,"kind":"fact","review_state":"accepted","captured_at_epoch":1,"text":"another session wrote this"}]}' ;; esac
+CURL
+chmod +x "$TMP/bin/curl"
+asks() { # cwd [env...] -> the injector's output; $TMP/asked holds the requests
+  : > "$TMP/asked"
+  printf '{"cwd":"%s","hook_event_name":"SessionStart","session_id":"s1"}' "$1" \
+    | env PATH="$TMP/bin:$PATH" "${@:2}" "$INJECT" 2>/dev/null
+}
+out="$(asks "$REPO")"
+grep -q 'another session wrote this' <<<"$out" || fail "an identified project must get its context, got: $out"
+grep -q 'project=keyed-repo' "$TMP/asked" || fail "the read must be of the project"
+for resolver in "$ROOT/scripts/memoire-resolve-project.sh" /no/such/resolver.sh; do
+  out="$(asks "$PLAIN" MEMOIRE_RESOLVE_PROJECT="$resolver")"
+  if grep -q 'another session wrote this' <<<"$out"; then fail "a scratch session got another session's content, got: $out"; fi
+  if grep -q 'project=' "$TMP/asked"; then fail "nothing may be read by the shared key, asked: $(cat "$TMP/asked")"; fi
+done
+
+# 8. The home of the session decides, not where it moved to before a resume.
+out="$(asks "$PLAIN" CLAUDE_PROJECT_DIR="$REPO")"
+grep -q 'project=keyed-repo' "$TMP/asked" || fail "the session home must decide the project, asked: $(cat "$TMP/asked")"
 
 echo "inject-identity-test: OK"

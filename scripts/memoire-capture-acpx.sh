@@ -99,7 +99,7 @@ log() {
 }
 
 # Resolve a project id via the shared paths->id resolver (liaison:D238), fail-open to
-# basename. The record cwd is both the event dir and the session home, so it is the
+# `scratch`. The record cwd is both the event dir and the session home, so it is the
 # single attribution dir.
 #   memoire_resolve_v <cwd>  (sets MRP_KEY/ROOT/SOURCE; globals, not command
 #   substitution — root/source ride the queue write for identity-conflict
@@ -112,9 +112,7 @@ memoire_resolve_v() {
     IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
   fi
   if [[ -z "$MRP_KEY" ]]; then
-    local d="$1"
-    MRP_KEY="${d##*/}"
-    MRP_ROOT="" MRP_SOURCE=""
+    MRP_KEY="scratch" MRP_ROOT="" MRP_SOURCE=""
   fi
 }
 
@@ -722,7 +720,6 @@ for id in "${REC_IDS[@]}"; do
 
   memoire_resolve_v "$cwd"
   project="$MRP_KEY"
-  [[ -n "$project" ]] || project="acpx-unknown"
   agent_cmd="$(jq -r '.agent_command // empty' <<<"$record_json")"
   agent_base="${agent_cmd%%[[:space:]]*}"
   agent_base="${agent_base##*/}"

@@ -58,6 +58,7 @@ set -uo pipefail
 #   token-count  event_msg/token_count is not captured
 #   metadata     the top-level metadata of a record is captured
 #   prov-collision  a payload holding both k and source_k keeps both
+#   project      the project of a rollout whose directory is gone
 #   equiv        a full pass and any sequence of tail passes give the same ids
 #                and the same content for every capture-all event and every
 #                closed turn (NOT for partial turns: see the test)
@@ -109,7 +110,7 @@ check() { echo "ok: $1"; }
 want() { [[ -z "$ONLY" || " $ONLY " == *" $1 "* ]]; }
 
 # Registry: /tmp/codex-cap-proj maps to a test project; anything else falls
-# back to the basename.
+# back to the `scratch` key, unless the record of the session says more (project).
 cat > "$WORK/registry.json" <<'JSON'
 {
   "schema": "liaison-memoire-projects/1",
@@ -200,6 +201,7 @@ runad() {
     HOME="$d/home" MEMOIRE_HOME="$d/mh" MEMOIRE_CAPTURE_CURSOR_DIR="$d/cur" \
     MEMOIRE_QUEUE_BIN="${QBO:-$QUEUE_BIN}" FAILQ_REAL="$QUEUE_BIN" \
     MEMOIRE_PROJECTS_REGISTRY="$WORK/registry.json" MEMOIRE_RESOLVE_PROJECT="$RESOLVER" \
+    LIAISON_PROJECTS_REGISTRY="$WORK/projects.json" MEMOIRE_PROJECT_DIRS="$d/mh/project-dirs" \
     TMPDIR="$d/tmp" $XE \
     bash "$ADAPTER" "$@"
 }
@@ -841,7 +843,7 @@ STUB
   chmod +x "$WORK/bin/slow-resolver" "$WORK/bin/slow-queue" "$WORK/sigpath/jq"
 
   # 1. the resolver, at each of its two questions: the answer it did not give is not
-  # replaced by the basename (a wrong project) nor by "capture is on"
+  # replaced by the fallback key (a wrong project) nor by "capture is on"
   for mode in --capture-enabled --verbose; do
     d="$(mkenv "signal-resolver$mode")"; gen_records th-sig 60 > "$d/ss/rollout-s.jsonl"
     sig_run "$d" "resolver $mode" SIG_SLOW="$mode" MEMOIRE_RESOLVE_PROJECT="$WORK/bin/slow-resolver" || continue
@@ -1316,6 +1318,28 @@ t_stale_temp() {
 }
 
 # ============================================================================
+# T-project - a worktree is gone when its rollout is read
+# ============================================================================
+# The record of the session keeps the repository: its origin gives the project,
+# and a directory nothing identifies goes to the one `scratch` key (Fibery #569).
+t_project() {
+  local d got
+  printf '{"projects":{"widget":{"path":"%s","remote":"ssh://git@git.example.org:2222/acme/widget.git"}}}\n' \
+    "$WORK/widget" > "$WORK/projects.json"
+  d="$(mkenv project)"
+  { meta th-gone ',"git":{"repository_url":"git@git.example.org:acme/widget.git"}' | sed 's|/tmp/codex-cap-proj|/nonexistent/worktrees/widget/t3-0a1b2c3d|'
+    started 1 t1; asst 2 one; complete 3 t1; } > "$d/ss/rollout-gone.jsonl"
+  { meta th-none | sed 's|/tmp/codex-cap-proj|/nonexistent/scratch/2026-01-02-some-task|'
+    started 1 t1; asst 2 one; complete 3 t1; } > "$d/ss/rollout-none.jsonl"
+  runad "$d" "$d/ss/rollout-gone.jsonl" >/dev/null 2>&1; runad "$d" "$d/ss/rollout-none.jsonl" >/dev/null 2>&1
+  got="$(qjson "$d" | jq -r '[.session_id, .project, .cwd] | join(" ")' | sort -u)"
+  [[ "$got" == "th-gone widget /nonexistent/worktrees/widget/t3-0a1b2c3d
+th-none scratch /nonexistent/scratch/2026-01-02-some-task" ]] \
+    && check "T-project: a worktree that is gone is its project, by the origin its record kept; without one, scratch; the directory stays on the event" \
+    || fail "T-project: got: $got"
+}
+
+# ============================================================================
 # T-equiv - a full pass and any sequence of tail passes agree
 # ============================================================================
 # The equality holds for every capture-all event and for every CLOSED turn. It
@@ -1472,7 +1496,7 @@ t_census() {
 }
 
 # ---- run -----------------------------------------------------------------------------
-for t in identity cursor_identity capture time attrib inherit admit text utf8 turn_tail turn_stuck partial_id write_failure segment bound kill term order workdir jq_version redaction_key queue_signal stale_temp signal token_count metadata prov_collision equiv census; do
+for t in identity cursor_identity capture time attrib inherit admit text utf8 turn_tail turn_stuck partial_id write_failure segment bound kill term order workdir jq_version redaction_key queue_signal stale_temp signal token_count metadata prov_collision project equiv census; do
   want "$t" || want "${t%%_*}" || continue
   "t_$t"
 done

@@ -101,14 +101,14 @@ TRANSCRIPT_PATH="$(printf '%s' "$HOOK_JSON" | jq -r '.transcript_path // empty' 
 [[ -n "$CWD_VALUE" ]] || CWD_VALUE="${CLAUDE_PROJECT_DIR:-$PWD}"
 # Project key MUST match what capture used (supplement 2026-07-18,
 # "derive-auto resolver hole"): route through the shared resolver
-# (MEMOIRE_PROJECT > .memoire > registry > basename), fail-open to basename
-# exactly like the capture adapters.
+# with the session home the capture hook passes, fail-open to `scratch` exactly
+# like the capture adapters.
 RESOLVER="${MEMOIRE_RESOLVE_PROJECT:-$SCRIPT_DIR/memoire-resolve-project.sh}"
 PROJECT="${MEMOIRE_PROJECT:-}"
 if [[ -z "$PROJECT" ]]; then
-  PROJECT="$("$RESOLVER" "$CWD_VALUE" 2>/dev/null)" || PROJECT=""
+  PROJECT="$("$RESOLVER" "$CWD_VALUE" "${CLAUDE_PROJECT_DIR:-}" 2>/dev/null)" || PROJECT=""
 fi
-[[ -n "$PROJECT" ]] || PROJECT="$(basename "$CWD_VALUE")"
+[[ -n "$PROJECT" ]] || PROJECT="scratch"
 # Control characters in a hostile cwd must not reach argv or the log.
 PROJECT="${PROJECT//[![:print:]]/ }"
 [[ -n "$PROJECT" ]] || fail_open

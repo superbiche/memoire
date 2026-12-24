@@ -901,7 +901,7 @@ M_VALID="(typeof(m.data) = 'text' AND json_valid(m.data))"
 # replaces it for every session.
 SESSION_FLOOR=0
 
-# --- project resolution (shared resolver, fail-open to basename) -------------
+# --- project resolution (shared resolver, fail-open to `scratch`) -------------
 
 MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
 memoire_resolve_v() { # dir  (root/source ride the batch for identity-conflict detection)
@@ -911,8 +911,7 @@ memoire_resolve_v() { # dir  (root/source ride the batch for identity-conflict d
     IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
   fi
   if [[ -z "$MRP_KEY" ]]; then
-    MRP_KEY="${1##*/}"
-    MRP_ROOT="" MRP_SOURCE=""
+    MRP_KEY="scratch" MRP_ROOT="" MRP_SOURCE=""
   fi
 }
 
@@ -1790,9 +1789,8 @@ process_session() {
   else
     memoire_resolve_v "${SESS_DIR:-unknown}"
   fi
-  # a resolver killed by a group signal falls back to the basename: never queue that
+  # a resolver killed by a group signal falls back to `scratch`: never queue that
   if (( STOP_REQUESTED )); then unlock_session; return 0; fi
-  [[ -z "$MRP_KEY" ]] && MRP_KEY="opencode-unknown"
   set_jq_args
 
   local ehash="" out st smcount=""

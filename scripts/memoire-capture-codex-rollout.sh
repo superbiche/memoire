@@ -373,21 +373,22 @@ await() {
 # --- project resolution ------------------------------------------------------------
 MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
 # Resolve a project id via the shared paths->id resolver (liaison:D238/D239),
-# fail-open to basename. Globals, not command substitution: root/source ride
+# fail-open to `scratch`. Globals, not command substitution: root/source ride
 # the queue write for identity-conflict detection and a subshell drops them.
+# The second argument is the origin the session recorded: a worktree is often
+# gone by the time its rollout is read.
 # (6 and 9 are the locks of the run and of the file: not for the resolver's children.)
-# A resolver ended by a stop signal gives the basename too: the caller checks STOP.
-memoire_resolve_v() {
+# A resolver ended by a stop signal gives `scratch` too: the caller checks STOP.
+memoire_resolve_v() { # cwd [origin-url]
   local out=""
   MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
-  "$RESOLVER" --verbose "$1" >"$RESOLVED" 2>/dev/null 6>&- 9>&- &
+  "$RESOLVER" --verbose "$1" "" "${2:-}" >"$RESOLVED" 2>/dev/null 6>&- 9>&- &
   if await "$!"; then
     IFS= read -r out <"$RESOLVED"
     IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
   fi
   if [[ -z "$MRP_KEY" ]]; then
-    MRP_KEY="`basename "$1" 2>/dev/null`" || MRP_KEY="$1"
-    MRP_ROOT="" MRP_SOURCE=""
+    MRP_KEY="scratch" MRP_ROOT="" MRP_SOURCE=""
   fi
 }
 
@@ -865,15 +866,16 @@ process_file() {
       select(.type == "session_meta") | (.payload // {}) as $p
       | ($p.history_base.thread_id // $p.id // "") as $t
       | (($p.subagent_history_start_ordinal // 0) | if type == "number" and . >= 0 and . == floor then . else 0 end) as $s
-      | ([$t, ($p.cwd // ""), ($s | tostring), (.timestamp // ""), ($t | tojson)] | join("\u001f")) + "\n",
+      | ([$t, ($p.cwd // ""), ($s | tostring), (.timestamp // ""),
+          (($p.git | objects | .repository_url | strings) // ""), ($t | tojson)] | join("\u001f")) + "\n",
         ({source_event_id: ("codex:" + $t + ":facts"), event_type: "codex_thread_facts",
           occurred_at: (.timestamp // ""), text: "",
           payload: ($p + {parent_thread_id: ($p.parent_thread_id // null), thread_id: $t, rollout_file: $rel,
                           inherited_ordinal_range: [0, $s], inherited_record_count: $s})} | tojson) + "\n"
     ' >"$META" 2>/dev/null && meta_ok=1
   if stop_before_chunks "$file" "$locked"; then return 0; fi
-  local thread_id cwd ssto meta_ts THREAD_JSON
-  IFS=$'\x1f' read -r thread_id cwd ssto meta_ts THREAD_JSON <"$META"
+  local thread_id cwd ssto meta_ts repo_url THREAD_JSON
+  IFS=$'\x1f' read -r thread_id cwd ssto meta_ts repo_url THREAD_JSON <"$META"
   if [[ "$meta_ok" != 1 || -z "$thread_id" ]]; then
     log "skip (no session_meta thread id at line 0): $file"
     [[ "$locked" == "1" ]] && exec 9>&-
@@ -903,7 +905,7 @@ process_file() {
   if [[ -n "$PROJECT_OVERRIDE" ]]; then
     CUR_PROJECT="$PROJECT_OVERRIDE" MRP_ROOT="" MRP_SOURCE=""
   else
-    memoire_resolve_v "${cwd:-unknown}"
+    memoire_resolve_v "${cwd:-unknown}" "$repo_url"
     CUR_PROJECT="$MRP_KEY"
   fi
   if stop_before_chunks "$file" "$locked"; then return 0; fi

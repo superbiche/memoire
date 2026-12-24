@@ -2239,12 +2239,14 @@ func RecordProjectRoot(ctx context.Context, tx *sql.Tx, eng Engine, project stri
 //     ones it could not, such as a worktree whose main checkout is out of
 //     reach.) With any other source the key is a guess on the directory's name
 //     and may be another project's, so the conflict stays visible.
+//   - With the source scratch, nothing identifies the directory: every such
+//     directory shares one key, and none is its home.
 //   - A root from the registry is where the operator says it is, never a copy.
 func isRepositoryCopy(root, source string) bool {
 	if source == "registry" {
 		return false
 	}
-	if strings.HasPrefix(root, "/dev/shm/") {
+	if source == "scratch" || strings.HasPrefix(root, "/dev/shm/") {
 		return true
 	}
 	parents := strings.Split(root, "/")

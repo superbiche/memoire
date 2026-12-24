@@ -12,7 +12,7 @@ QUEUE_BIN="${MEMOIRE_QUEUE_BIN:-$ROOT/bin/memoire-queue}"
 RESOLVER="${MEMOIRE_RESOLVE_PROJECT:-$ROOT/scripts/memoire-resolve-project.sh}"
 
 # Resolve a project id via the shared paths->id resolver (liaison:D238). Fail-open to
-# basename: a missing/broken resolver must never lose a capture. The resolver
+# `scratch`: a missing/broken resolver must never lose a capture. The resolver
 # itself already honors the MEMOIRE_PROJECT env override, so callers only reach
 # here when no explicit project was given.
 #   memoire_resolve_v <event-dir> [session-home-dir]  (sets MRP_KEY/ROOT/SOURCE;
@@ -26,9 +26,7 @@ memoire_resolve_v() {
     IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
   fi
   if [[ -z "$MRP_KEY" ]]; then
-    local d="${2:-$1}"
-    MRP_KEY="$(basename "$d" 2>/dev/null)" || MRP_KEY="$d"
-    MRP_ROOT="" MRP_SOURCE=""
+    MRP_KEY="scratch" MRP_ROOT="" MRP_SOURCE=""
   fi
 }
 PROJECT="${MEMOIRE_PROJECT:-}"
@@ -47,7 +45,7 @@ The Memoire API does not need to be running.
 
 Options:
   --project NAME          Project name. Defaults to MEMOIRE_PROJECT, else the
-                          shared resolver over the cwd (registry id, else basename).
+                          shared resolver over the cwd (see memoire-resolve-project.sh).
   --session-id ID         Session id. Defaults to MEMOIRE_SESSION_ID or generated value.
   --source-adapter NAME   Producer/harness name. Default: manual-text.
   --event-type TYPE       Event type. Default: note.

@@ -396,7 +396,8 @@ an embedding service is configured), `MEMOIRE_MODEL_ENDPOINTS` and
 
 Under `MEMOIRE_HOME` the service creates `queue/pending`, `queue/inflight`,
 `queue/failed`, `raw/` and `log/`. The queue directories are the durable outbox of
-chapter 2; `raw/` is the custody copy of chapter 3.
+chapter 2; `raw/` is the custody copy of chapter 3. The project resolver adds
+`project-dirs/`, its notes on which project a directory belonged to (chapter 5).
 
 ---
 
