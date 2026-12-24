@@ -62,11 +62,6 @@ sig = "1a11c275e1f3a47e"
 
 [[bindings]]
 doc = "docs/RUNBOOK.md"
-target = "scripts/capture-muse-tick-timer.sh"
-sig = "739b89179f5ae0d4"
-
-[[bindings]]
-doc = "docs/RUNBOOK.md"
 target = "scripts/capture-qwen-tick-timer.sh"
 sig = "e4922155ade4f650"
 
@@ -74,16 +69,6 @@ sig = "e4922155ade4f650"
 doc = "docs/RUNBOOK.md"
 target = "scripts/memoire-capture-acpx-tick.sh"
 sig = "de62d8efc45fad16"
-
-[[bindings]]
-doc = "docs/RUNBOOK.md"
-target = "scripts/memoire-capture-muse-tick.sh"
-sig = "88cd84535caa8ece"
-
-[[bindings]]
-doc = "docs/RUNBOOK.md"
-target = "scripts/memoire-capture-muse.sh"
-sig = "4007e15c7a550a79"
 
 [[bindings]]
 doc = "docs/RUNBOOK.md"

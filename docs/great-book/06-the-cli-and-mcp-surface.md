@@ -329,7 +329,6 @@ and they fail open. Chapter 5 gives the lane per harness; the scripts are:
   tick.
 - **opencode** — `memoire-capture-opencode.sh` and its tick, with a plugin at
   `scripts/opencode-plugin/memoire.js`.
-- **Muse Code** — `memoire-capture-muse.sh` and its tick.
 - **Pi** — an extension at `scripts/pi-extension/memoire.js`.
 - **`acpx` sessions** — `memoire-capture-acpx.sh` and its tick.
 - **Anything else** — `memoire-capture-text.sh` takes plain text, which is the

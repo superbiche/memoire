@@ -23,8 +23,8 @@ account, no hosted tier and no telemetry. Memoire is single-operator by design.
 ## What works today
 
 - **Capture**, fail-open and never blocking a session: Claude Code (hooks plus
-  a transcript sweep), Codex, Qwen, opencode and Muse Code (sweeps of their own
-  session files), Pi (extension), sessions driven through `acpx`, and a generic
+  a transcript sweep), Codex, Qwen and opencode (sweeps of their own session
+  files), Pi (extension), sessions driven through `acpx`, and a generic
   text adapter. Gemini has no adapter.
 - **Custody**: every event is kept without expiry in a replayable store and in
   `raw/` envelope files (packed into immutable compressed parts by
@@ -42,8 +42,8 @@ account, no hosted tier and no telemetry. Memoire is single-operator by design.
   clients forward to (chapter 4 describes a reference Kubernetes deployment).
 
 ```
- Claude Code  Codex  Qwen  opencode  Muse  Pi  acpx  text
-      └──────────┴──────┴─────┴────────┴─────┴────┴──────┘
+ Claude Code  Codex  Qwen  opencode  Pi  acpx  text
+      └──────────┴──────┴───────┴──────┴────┴─────┘
                           │ capture (fail-open, redacted)
                           ▼
                   queue/pending/*.json

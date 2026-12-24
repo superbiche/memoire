@@ -84,19 +84,6 @@
         "reason": "Antigravity runs in the fleet only through acpx (isolated profile, no interactive CLI session store declared); the acpx journal is the record"
       },
       "acpx": "journal"
-    },
-    "muse": {
-      "native": {
-        "lane": "store-sweep",
-        "enable_env": "MEMOIRE_CAPTURE_MUSE",
-        "timer": "memoire-capture-muse-tick.timer",
-        "scripts": [
-          "scripts/memoire-capture-muse.sh",
-          "scripts/memoire-capture-muse-tick.sh"
-        ],
-        "doc": "Muse Code session-store sweep (~/.local/share/muse/sessions, root and subagent session.jsonl) decoded through `muse export`; capture-all plus turn projection; verified live 2026-10-17 (first tick 21:32 CEST, 19 units, 2867 events, 0 failed)"
-      },
-      "acpx": "boundaries"
     }
   },
   "acpx_lane": {

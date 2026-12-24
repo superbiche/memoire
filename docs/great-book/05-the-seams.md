@@ -188,7 +188,6 @@ The lanes today:
 | Codex | a timer sweeping its rollout files |
 | Qwen | a timer sweeping its chat files (its own implementer contract governs the parser) |
 | opencode | a timer sweeping its session store, plus an injection plugin |
-| Muse Code | a timer sweeping its session store |
 | Pi | an extension that queues entries when the agent settles |
 | Antigravity | no native session store; captured only when driven through `acpx` |
 | any harness driven through `acpx` | a journal sweep; boundaries-only where the native lane already captures the turns, the full journal where it is the only record |

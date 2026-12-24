@@ -52,19 +52,19 @@ cat > "$WORK/harnesses.json" <<'JSON'
   "cc": {"status": "active", "added": "2026-05-16", "aliases": ["claude"], "acpx_agents": ["claude"], "launch_surfaces": ["cc"], "native_cli": "claude", "config_home": "~/.claude"},
   "codex": {"status": "active", "added": "2026-05-16", "aliases": [], "acpx_agents": ["codex"], "launch_surfaces": ["codex"], "native_cli": "codex", "config_home": "~/.codex"},
   "pi": {"status": "active", "added": "2026-10-06", "aliases": [], "acpx_agents": ["pi"], "launch_surfaces": ["pi"], "native_cli": "pi", "config_home": "~/.pi/agent"},
-  "muse": {"status": "trial", "added": "2026-10-13", "aliases": [], "acpx_agents": ["muse"], "launch_surfaces": ["muse"], "native_cli": "muse", "config_home": "~/.config/muse", "exercised": {"state": "no", "date": null, "session": null, "note": null}},
+  "readerless": {"status": "trial", "added": "2026-10-13", "aliases": [], "acpx_agents": ["readerless"], "launch_surfaces": ["readerless"], "native_cli": "readerless", "config_home": "~/.config/readerless", "exercised": {"state": "no", "date": null, "session": null, "note": null}},
   "antigravity": {"status": "trial", "added": "2026-10-13", "aliases": [], "acpx_agents": ["antigravity"], "launch_surfaces": ["antigravity"], "native_cli": null, "config_home": null, "exercised": {"state": "no", "date": null, "session": null, "note": null}},
   "gemini": {"status": "retired", "added": "2026-05-16", "retired": "2026-10-15", "aliases": [], "acpx_agents": [], "launch_surfaces": [], "native_cli": "gemini", "config_home": "~/.gemini"}}}
 JSON
 cat > "$WORK/acpx.json" <<'JSON'
-{"schema": "liaison-acpx-registry/1", "agents": {"claude": {"command": "x"}, "codex": {"command": "y"}, "pi": {"command": "z"}, "muse": {"command": "m"}, "antigravity": {"command": "a"}}}
+{"schema": "liaison-acpx-registry/1", "agents": {"claude": {"command": "x"}, "codex": {"command": "y"}, "pi": {"command": "z"}, "readerless": {"command": "r"}, "antigravity": {"command": "a"}}}
 JSON
 cat > "$WORK/lanes.json" <<JSON
 {"schema": "memoire-capture-lanes/1", "harnesses": {
   "cc": {"native": {"lane": "hooks", "surface": "$WORK/home/.claude/settings.json", "scripts": ["scripts/memoire-capture-claude.sh"], "events": ["UserPromptSubmit", "PostToolUse"], "timer": "memoire-capture-tick.timer"}, "acpx": "boundaries"},
   "codex": {"native": {"lane": "rollout-sweep", "enable_env": "MEMOIRE_CAPTURE_CODEX", "timer": "memoire-capture-codex-tick.timer", "scripts": ["scripts/memoire-capture-codex-rollout.sh"]}, "acpx": "boundaries"},
   "pi": {"native": {"lane": "extension", "surface": "$WORK/home/.pi/agent/extensions/memoire.js", "source": "scripts/pi-extension/memoire.js"}, "acpx": "boundaries"},
-  "muse": {"native": {"lane": "none", "applicable": true, "reason": "no Muse session-store reader exists yet"}, "acpx": "journal"},
+  "readerless": {"native": {"lane": "none", "applicable": true, "reason": "no reader of its session store exists yet"}, "acpx": "journal"},
   "antigravity": {"native": {"lane": "none", "applicable": false, "reason": "acpx only in the fleet, no native session"}, "acpx": "journal"}},
   "acpx_lane": {"script": "scripts/memoire-capture-acpx.sh", "runner": "$WORK/bin/memoire-capture-acpx-tick.sh", "queue_bin": "bin/memoire-queue", "exclusion_file": "~/.config/memoire/acpx-exclude", "cursor": "~/.memoire/cursors/acpx-capture.json", "timer": "memoire-capture-acpx-tick.timer", "enable_env": "MEMOIRE_CAPTURE_ACPX"}}
 JSON
@@ -106,10 +106,10 @@ run
 [[ "$(cell codex native disposition)" == wired ]] || fail "wired: codex native $(cell codex native detail)"
 [[ "$(cell pi native disposition)" == wired ]] || fail "wired: pi native $(cell pi native detail)"
 [[ "$(cell codex acpx:codex disposition)" == wired ]] || fail "wired: codex acpx $(cell codex acpx:codex detail)"
-[[ "$(cell muse native disposition)" == gap ]] && [[ "$(cell muse native detail)" == *"applicable native route"* ]] || fail "none: muse native must be a GAP (applicable, unimplemented)"
+[[ "$(cell readerless native disposition)" == gap ]] && [[ "$(cell readerless native detail)" == *"applicable native route"* ]] || fail "none: readerless native must be a GAP (applicable, unimplemented)"
 [[ "$(cell antigravity native disposition)" == n/a ]] || fail "none: antigravity native should be n/a (not applicable)"
 [[ "$(cell antigravity acpx:antigravity disposition)" == wired ]] || fail "acpx: antigravity journal route $(cell antigravity acpx:antigravity detail)"
-[[ "$(cell muse acpx:muse disposition)" == wired ]] || fail "acpx: muse journal route $(cell muse acpx:muse detail)"
+[[ "$(cell readerless acpx:readerless disposition)" == wired ]] || fail "acpx: readerless journal route $(cell readerless acpx:readerless detail)"
 python3 - "$WORK/out/memoire.json" "$WORK/harnesses.json" <<'PY' || fail "file: shape"
 import hashlib, json, sys
 d = json.load(open(sys.argv[1]))

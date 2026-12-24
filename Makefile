@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 
-.PHONY: check githooks test-core test-ops ops-image pg-shadow-up pg-shadow-down pg-copy pg-replay pg-diff dev derive test smoke check-health restart-smoke codex-capture-smoke codex-rollout-capture-test opencode-capture-test acpx-capture-test muse-capture-test coverage coverage-check qwen-rollout-smoke redaction-smoke claude-capture-smoke build ui quadlet-image quadlet-install quadlet-start quadlet-rebuild quadlet-stop quadlet-status quadlet-health fmt fmt-check schema-parity dist dist-sign dist-check
+.PHONY: check githooks test-core test-ops ops-image pg-shadow-up pg-shadow-down pg-copy pg-replay pg-diff dev derive test smoke check-health restart-smoke codex-capture-smoke codex-rollout-capture-test opencode-capture-test acpx-capture-test coverage coverage-check qwen-rollout-smoke redaction-smoke claude-capture-smoke build ui quadlet-image quadlet-install quadlet-start quadlet-rebuild quadlet-stop quadlet-status quadlet-health fmt fmt-check schema-parity dist dist-sign dist-check
 
 GO_TAGS := sqlite_fts5
 # Build-stamp (MISSING #7): /v1/health reports the version the binary was
@@ -52,7 +52,6 @@ test-core: $(UI_DIST)/index.html
 	$(MAKE) codex-rollout-capture-test
 	$(MAKE) opencode-capture-test
 	$(MAKE) acpx-capture-test
-	$(MAKE) muse-capture-test
 	bash scripts/tests/coverage-test.sh
 	bash scripts/tests/inject-envelope-test.sh
 	bash scripts/tests/inject-identity-test.sh
@@ -95,7 +94,6 @@ test-ops:
 	bash scripts/tests/opencode-capture-tick-test.sh
 	bash scripts/tests/require-ran.sh bash scripts/tests/pi-capture-tick-test.sh
 	bash scripts/tests/acpx-capture-tick-test.sh
-	bash scripts/tests/muse-capture-tick-test.sh
 	bash scripts/tests/capture-health-test.sh
 	bash scripts/tests/kill-switch-test.sh
 	bash scripts/tests/resolver-consumer-enumeration-test.sh
@@ -154,12 +152,6 @@ opencode-capture-test:
 # Synthetic fixtures and a stub queue writer: no build, no store, no network.
 acpx-capture-test:
 	./tests/foreign/acpx-journal-capture.sh
-
-# Synthetic store, stub `muse export` and stub queue writer: no build, no
-# store, no network, no Muse binary. MUSE_CONTRACT_BIN=<muse> adds the
-# stub-vs-real export contract check.
-muse-capture-test:
-	./tests/foreign/muse-store-capture.sh
 
 # Harness parity (liaison docs/design/HARNESS-PARITY.md): publish Memoire's
 # OBSERVED capture coverage per fleet harness for liaison's `harness.parity`

@@ -692,34 +692,6 @@ batch boundary, wrote its cursors and resumes at the same session on the next ti
 `no_database=1` means neither the source nor its fallback exists (a machine without
 OpenCode); `fail="..."` carries the adapter's first failure lines.
 
-Muse capture tick (separate from the other ticks, off by default):
-`scripts/capture-muse-tick-timer.sh install|start|stop|status|run-once|uninstall`
-installs `memoire-capture-muse-tick`, every ten minutes at :01 with a randomized
-60s delay and persistent scheduling. It runs `scripts/memoire-capture-muse-tick.sh`,
-which calls the Muse Code store-sweep adapter (`scripts/memoire-capture-muse.sh`)
-once over `MEMOIRE_MUSE_SESSIONS_DIR` (default `~/.local/share/muse/sessions`). The
-adapter reads every root `session.jsonl` and its `subagent/<id>/session.jsonl`
-children, decodes each file with `muse export` (`MEMOIRE_MUSE_BIN`, else `muse` on
-PATH, the mise shim, then `~/.local/bin/muse`) and queues every logged record as one
-event, plus one `muse_assistant_turn` per completed run and one `muse_session` facts
-event per change. A child bound in its root's `subagent.control.child_session_bound`
-record carries its parent, subagent id and role; an unbound child (Muse's reminder
-sessions) is marked `muse_internal`. It never writes to the Muse store, skips a tree
-written in the last `MEMOIRE_MUSE_TICK_QUIET_S` (120s, zero allowed) and checks the
-acpx exclusion file (`~/.config/memoire/acpx-exclude`, fail-closed) against the
-session workspace before any export. Its cursor is `~/.memoire/cursors/muse-capture.json`
-(per-stream sequence marks, queued turns, facts digest).
-
-The service reads the same optional `~/.memoire/capture-tick.env`; nothing runs until
-`MEMOIRE_CAPTURE_MUSE=on|1|true` is set there (unset, `off`, `0` or `false` log
-`tick_muse skipped=muse_switch_off`; other values `skipped=muse_switch_unrecognised`;
-`MEMOIRE_CAPTURE=off|0|false` disables it). Own lock `~/.memoire/capture-muse-tick.lock`;
-window `MEMOIRE_TICK_SINCE_S` (172800s); TERM then KILL to the process group at
-`MEMOIRE_MUSE_TICK_TIMEOUT` (240s) plus `MEMOIRE_MUSE_TICK_KILL_S` (10s); the installer
-writes `TimeoutStartSec` as their sum plus 60s (310s by default). One numeric line per
-tick to `~/.memoire/log/capture-muse-tick.log`, exit 0 always:
-`tick_muse units=N events=N failed=N rejected=N excluded=N deferred=N skipped=N capture_off=N no_workspace=N summary=0|1 timed_out=0|1 rc=N`.
-
 ### Capture triggers: a turn reaches the queue within seconds
 
 The timers above stay as the recovery leg and the history importer. On top of

@@ -26,7 +26,6 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 RESOLVER_WIRED=(
   memoire-attribute-claude.sh
   memoire-capture-acpx.sh
-  memoire-capture-muse.sh
   memoire-capture-claude.sh
   memoire-capture-claude-transcripts.sh
   memoire-capture-codex-rollout.sh
