@@ -2217,11 +2217,58 @@ func (s *Store) Ingest(ctx context.Context, in EventInput) (IngestResult, error)
 	return IngestResult{ID: id, ReceivedAtEpoch: now}, nil
 }
 
+// RecordProjectRoot exposes the identity tracking of an ingest to the replay
+// lane (pgshadow), which writes events through its own statements: one
+// implementation decides which roots are known and which raise an alert. tx
+// speaks eng.
+func RecordProjectRoot(ctx context.Context, tx *sql.Tx, eng Engine, project string, payload json.RawMessage, now int64) error {
+	return recordProjectRootTx(ctx, dbtx{tx: tx, eng: eng}, project, payload, now)
+}
+
+// isRepositoryCopy reports whether a project root is a working copy made to be
+// thrown away: a scratch or review copy, a checkout in a cache, a worktree.
+// Agents make them all day under the key of the repository they copy, and each
+// one is one more root of that key. An alert on them would bury the one that
+// matters, a repository that moved or two that share a key.
+//
+//   - Under a directory named tmp, .tmp or .cache, or under /dev/shm: a copy,
+//     whatever named the key.
+//   - Under a directory named worktrees or .worktrees: a copy when the key comes
+//     from the .memoire file, which the worktree has from its repository. (The
+//     resolver folds a linked worktree into its main checkout; these are the
+//     ones it could not, such as a worktree whose main checkout is out of
+//     reach.) With any other source the key is a guess on the directory's name
+//     and may be another project's, so the conflict stays visible.
+//   - A root from the registry is where the operator says it is, never a copy.
+func isRepositoryCopy(root, source string) bool {
+	if source == "registry" {
+		return false
+	}
+	if strings.HasPrefix(root, "/dev/shm/") {
+		return true
+	}
+	parents := strings.Split(root, "/")
+	parents = parents[:len(parents)-1]
+	for _, dir := range parents {
+		switch dir {
+		case "tmp", ".tmp", ".cache":
+			return true
+		case "worktrees", ".worktrees":
+			if source == "memoire-file" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // recordProjectRootTx maintains project_roots and project_identity_alerts
 // from the identity fields adapters merge into event payloads (liaison:D239 item 4,
 // mechanic ratified 2026-07-18: adapter-passed resolved roots). Rules:
 //   - no root in the payload → nothing recorded (old adapters, http clients);
 //   - a root already known for the key → refresh last_seen;
+//   - a copy of a repository (isRepositoryCopy) → nothing recorded: it raises
+//     no alert, and it does not become the root the real one conflicts with;
 //   - the first root a key is ever seen under → learned silently, any source;
 //   - a NEW root via source=registry → learned silently (the registry is the
 //     operator-curated multi-home mechanism);
@@ -2253,28 +2300,20 @@ func recordProjectRootTx(ctx context.Context, tx dbtx, project string, payload j
 	if n, _ := res.RowsAffected(); n > 0 {
 		return nil
 	}
-	// Same-second first_seen ties break on root bytewise: SQLite's BINARY
-	// collation does that natively; Postgres needs COLLATE "C" or a non-C
-	// database locale could pick a different known_root than SQLite/the
-	// replay port (round-1 finding 2; pgshadow.recordProjectRootPG already
-	// orders this way).
-	rootOrder := `root ASC`
-	if tx.eng == EnginePostgres {
-		rootOrder = `root COLLATE "C" ASC`
+	if isRepositoryCopy(root, source) {
+		return nil
 	}
-	var knownRoot string
-	err = tx.QueryRowContext(ctx, `SELECT root FROM project_roots WHERE project = ?
-		ORDER BY first_seen_epoch ASC, `+rootOrder+` LIMIT 1`, project).Scan(&knownRoot)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && source == "registry") {
+	knownRoot, err := firstKnownRoot(ctx, tx, project)
+	if err != nil {
+		return err
+	}
+	if knownRoot == "" || source == "registry" {
 		ignorePre, ignoreSuf := insertIgnore(tx.eng)
 		if _, err := tx.ExecContext(ctx, `INSERT `+ignorePre+`INTO project_roots(project, root, source, first_seen_epoch, last_seen_epoch)
 			VALUES (?, ?, ?, ?, ?)`+ignoreSuf, project, root, source, now, now); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM project_identity_alerts WHERE project = ? AND root = ?`, project, root)
-		return err
-	}
-	if err != nil {
 		return err
 	}
 	// The DO UPDATE increment must qualify event_count with the table name:
@@ -2287,6 +2326,35 @@ func recordProjectRootTx(ctx context.Context, tx dbtx, project string, payload j
 		last_seen_epoch = excluded.last_seen_epoch,
 		event_count = project_identity_alerts.event_count + 1`, project, root, knownRoot, source, now, now)
 	return err
+}
+
+// firstKnownRoot returns the root a project key was first seen under, or "".
+// Copies recorded before they were told apart do not count: a key known only
+// from a copy has no home yet.
+func firstKnownRoot(ctx context.Context, tx dbtx, project string) (string, error) {
+	// Same-second first_seen ties break on root bytewise: SQLite's BINARY
+	// collation does that natively; Postgres needs COLLATE "C" or a non-C
+	// database locale could pick a different known_root than SQLite.
+	rootOrder := `root ASC`
+	if tx.eng == EnginePostgres {
+		rootOrder = `root COLLATE "C" ASC`
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT root, source FROM project_roots WHERE project = ?
+		ORDER BY first_seen_epoch ASC, `+rootOrder, project)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var root, source string
+		if err := rows.Scan(&root, &source); err != nil {
+			return "", err
+		}
+		if !isRepositoryCopy(root, source) {
+			return root, nil
+		}
+	}
+	return "", rows.Err()
 }
 
 // ProjectIdentityAlert is an active identity conflict for a project key,
@@ -2308,7 +2376,9 @@ func (a ProjectIdentityAlert) Text() string {
 		a.Project, a.Root, a.Source, a.EventCount, a.KnownRoot)
 }
 
-// ListProjectIdentityAlerts returns the active alerts for one project key.
+// ListProjectIdentityAlerts returns the active alerts for one project key. An
+// alert on a copy (isRepositoryCopy) can only be one recorded before copies
+// were told apart; it is left out.
 func (s *Store) ListProjectIdentityAlerts(ctx context.Context, project string) ([]ProjectIdentityAlert, error) {
 	rows, err := s.rdb.QueryContext(ctx, `SELECT project, root, known_root, source, event_count, last_seen_epoch
 		FROM project_identity_alerts WHERE project = ? ORDER BY last_seen_epoch DESC`, project)
@@ -2321,6 +2391,9 @@ func (s *Store) ListProjectIdentityAlerts(ctx context.Context, project string) (
 		var a ProjectIdentityAlert
 		if err := rows.Scan(&a.Project, &a.Root, &a.KnownRoot, &a.Source, &a.EventCount, &a.LastSeen); err != nil {
 			return nil, err
+		}
+		if isRepositoryCopy(a.Root, a.Source) {
+			continue
 		}
 		out = append(out, a)
 	}

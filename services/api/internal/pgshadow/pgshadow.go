@@ -21,7 +21,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -397,7 +396,7 @@ func Replay(ctx context.Context, pg *sql.DB, rawDir string, delta bool) (ReplayS
 			_ = tx.Rollback()
 			return fmt.Errorf("replay %s audit: %w", name, err)
 		}
-		if err := recordProjectRootPG(ctx, tx, event.Project, payload, received); err != nil {
+		if err := db.RecordProjectRoot(ctx, tx, db.EnginePostgres, event.Project, payload, received); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("replay %s identity: %w", name, err)
 		}
@@ -442,64 +441,6 @@ func replayEpochs(event db.EventInput, modTime time.Time) (occurred, received in
 	}
 	occurred, err = event.OccurredEpoch()
 	return occurred, received, err
-}
-
-// recordProjectRootPG is the Postgres port of store.recordProjectRootTx
-// (liaison:D239 identity tracking) with identical rules: refresh known roots,
-// learn first/registry roots silently, alert on new roots from other
-// sources. Advisory — malformed payloads never block replay.
-func recordProjectRootPG(ctx context.Context, tx *sql.Tx, project string, payload []byte, now int64) error {
-	var ident struct {
-		Root   string `json:"memoire_project_root"`
-		Source string `json:"memoire_project_source"`
-	}
-	if len(payload) == 0 || json.Unmarshal(payload, &ident) != nil {
-		return nil
-	}
-	root := strings.TrimSpace(ident.Root)
-	if project == "" || root == "" {
-		return nil
-	}
-	source := strings.TrimSpace(ident.Source)
-	if source == "" {
-		source = "unknown"
-	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE project_roots SET last_seen_epoch = $1 WHERE project = $2 AND root = $3`, now, project, root)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return nil
-	}
-	var knownRoot string
-	// root tie-break under COLLATE "C" = SQLite BINARY order (round-2 N2):
-	// same-epoch ties must pick the same known_root on both engines.
-	err = tx.QueryRowContext(ctx,
-		`SELECT root FROM project_roots WHERE project = $1 ORDER BY first_seen_epoch ASC, root COLLATE "C" ASC LIMIT 1`,
-		project).Scan(&knownRoot)
-	if err == sql.ErrNoRows || (err == nil && source == "registry") {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO project_roots(project, root, source, first_seen_epoch, last_seen_epoch)
-			 VALUES ($1,$2,$3,$4,$5) ON CONFLICT (project, root) DO NOTHING`,
-			project, root, source, now, now); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx,
-			`DELETE FROM project_identity_alerts WHERE project = $1 AND root = $2`, project, root)
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx,
-		`INSERT INTO project_identity_alerts(project, root, known_root, source, first_seen_epoch, last_seen_epoch, event_count)
-		 VALUES ($1,$2,$3,$4,$5,$6,1)
-		 ON CONFLICT (project, root) DO UPDATE SET
-		   last_seen_epoch = EXCLUDED.last_seen_epoch,
-		   event_count = project_identity_alerts.event_count + 1`,
-		project, root, knownRoot, source, now, now)
-	return err
 }
 
 func nullIfEmpty(s string) any {

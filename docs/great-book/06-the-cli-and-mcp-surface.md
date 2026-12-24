@@ -126,7 +126,9 @@ embedded review interface sends it on every call. The session-start injector sen
 it on its two content reads. Everything else, including the MCP server, does not.
 
 Responses to project-filtered reads may carry `identity_alerts` — advisory lines
-about conflicting project roots — which the MCP tools prepend to their output.
+about conflicting project roots — which the MCP tools prepend to their output. A
+scratch copy of a repository (a temporary or cache directory, or a worktree
+directory whose project comes from its `.memoire` file) raises none.
 
 ### Writing
 
