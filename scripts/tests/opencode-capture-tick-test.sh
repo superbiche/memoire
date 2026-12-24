@@ -56,6 +56,7 @@ WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/opencode-tick-test.XXXXXX")" || { echo "F
 KILL_PIDS=()
 cleanup() {
   local p
+  pkill -9 -f -- "$WORK/bin/" 2>/dev/null   # a stub that a faulty tick did not stop
   for p in ${KILL_PIDS[@]+"${KILL_PIDS[@]}"}; do kill -9 "$p" 2>/dev/null; done
   rm -rf "$WORK"
 }

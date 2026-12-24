@@ -75,5 +75,6 @@ waited() { awk -v who="$1" '$1 == who { n += $2 } END { print n + 0 }' "$VT/naps
 cpu_ms() {
   local TIMEFORMAT='%U %S' t
   t="$( { time "$@" >/dev/null 2>&1; } 2>&1 )"
-  awk '{ printf "%d", ($1 + $2) * 1000 }' <<<"$t"
+  # the locale may write a comma; no measure at all must not pass a limit
+  LC_ALL=C awk '{ gsub(",", "."); ms = ($1 + $2) * 1000; printf "%d", (ms >= 1 ? ms : 999999999) }' <<<"$t"
 }
