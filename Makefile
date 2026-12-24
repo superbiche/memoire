@@ -58,6 +58,7 @@ test-core: $(UI_DIST)/index.html
 	bash scripts/tests/inject-identity-test.sh
 	bash scripts/tests/inject-pull-mode-test.sh
 	bash scripts/tests/inject-transport-backlog-test.sh
+	bash scripts/tests/inject-hub-fallback-test.sh
 	bash scripts/tests/inject-off-test.sh
 	bash scripts/tests/opencode-plugin-test.sh
 	bash scripts/tests/opencode-plugin-v2-test.sh

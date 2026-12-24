@@ -267,7 +267,9 @@ not as part of the running system.
 reaches any harness with an MCP client. Registering it is one line in the
 harness's MCP configuration pointing at the binary. It reads `MEMOIRE_BASE_URL`
 (or `MEMOIRE_ADDR`) and a token from `MEMOIRE_TOKEN_FILE` (default
-`$MEMOIRE_HOME/token`). The token is read lazily on the first tool call, never
+`$MEMOIRE_HOME/token`). With neither address set and nothing listening on the
+loopback default, it reads from the hub that this machine's forwarder ships to,
+with the forwarder's token. The token is read lazily on the first tool call, never
 before the protocol handshake, so a configuration problem shows up as an error on
 a call rather than as a server that silently advertises no tools.
 

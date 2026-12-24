@@ -38,7 +38,7 @@ sig = "c1db83c7b05e20ee"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "scripts/memoire-inject-claude.sh"
-sig = "b52452d887a8ef2a"
+sig = "60aac904c1c2b349"
 
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"

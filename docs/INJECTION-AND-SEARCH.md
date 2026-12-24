@@ -480,7 +480,9 @@ transcript passes the queue-write redaction gate when the readers capture it.
 `R10-DESIGN.md` §3.2), for the inject hooks, the MCP service, the notify tooling,
 and the operator scripts `check-health.sh`, `smoke.sh` and `quadlet.sh`.
 Resolution is `MEMOIRE_BASE_URL`, then `http://$MEMOIRE_ADDR`, then
-`http://127.0.0.1:37778`. The value carries no `/v1` suffix.
+`http://127.0.0.1:37778`, which the MCP server and the session-start hook leave
+for the hub when it refuses the connection (below). The value carries no `/v1`
+suffix.
 
 Those three scripts, and `tests/foreign/seed-read-smoke.sh`, also accept the
 older `MEMOIRE_BASE`, which does carry the `/v1` suffix. It counts only when
@@ -504,13 +506,33 @@ says where a reader finds the API:
 unset, it skips its two hub checks. A consumer outside these rules is a gap to
 close, never a second convention.
 
-**There is no config-file fallback, deliberately.** Env or default; a third
-source would let a consumer be pointed somewhere the operator cannot see from
-the environment. Local installs keep the loopback default and set nothing; a
-hub client sets exactly two things, `MEMOIRE_FORWARD_URL` for capture and
-`MEMOIRE_BASE_URL` for reads. Read tokens resolve `MEMOIRE_TOKEN_FILE`, then
-`$MEMOIRE_HOME/token`, then `~/.memoire/token` — never the forwarding token,
-which is separate (D153).
+**One fallback: toward the hub, when nothing listens locally.** A hub client
+whose process did not get `MEMOIRE_BASE_URL` lands on the loopback default, where
+no API runs. The MCP server and the session-start hook then read from the hub
+that the forwarder of the machine ships to: `forward_url` in
+`$MEMOIRE_HOME/forward-status.json`, without its `/v1` suffix. Its limits:
+
+- It applies only when `MEMOIRE_BASE_URL` and `MEMOIRE_ADDR` are both unset or
+  empty. An address the operator set is never replaced.
+- Only a refused connection opens it. A local server that answers keeps the
+  call, whatever the answer, and so does one that is too slow. A stale local
+  server on that port is therefore still read: stop it, or set
+  `MEMOIRE_BASE_URL`.
+- The hub gets the forwarder's own token for it (`MEMOIRE_FORWARD_TOKEN_FILE`,
+  default `$MEMOIRE_HOME/forward-token`), never the local one. That token needs
+  the `read` scope, which `memoire-mint-token` gives by default; without it the
+  hub answers 403 and the call fails.
+- The MCP server decides before each call and writes one line to stderr the
+  first time it goes to the hub. The hook decides once per session start.
+
+The fallback repairs a missing variable; it is not a way to configure a client.
+No other consumer has it: the operator scripts report on the server they are
+aimed at, and events reach the hub through the queue and the forwarder. Local
+installs keep the loopback default and set nothing; a hub client sets exactly
+two things, `MEMOIRE_FORWARD_URL` for capture and `MEMOIRE_BASE_URL` for reads.
+Read tokens resolve `MEMOIRE_TOKEN_FILE`, then `$MEMOIRE_HOME/token`, then
+`~/.memoire/token`; the forwarding token (D153) serves reads in this fallback
+only.
 
 ## Foreign-client read parity
 

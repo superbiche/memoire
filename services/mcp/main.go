@@ -21,6 +21,10 @@ import (
 
 const serverName = "memoire"
 
+// defaultAddr is where a client finds the API when the environment names no
+// address.
+const defaultAddr = "127.0.0.1:37778"
+
 // serverVersion is stamped at build time via
 // -ldflags "-X main.serverVersion=<version>" from the repo's VERSION file
 // (same MISSING #7 honesty rule as the API's /v1/health). Unstamped builds
@@ -28,13 +32,31 @@ const serverName = "memoire"
 var serverVersion = "dev"
 
 func main() {
+	client := clientFromEnv()
+	s := server.NewMCPServer(serverName, serverVersion,
+		server.WithToolCapabilities(false),
+	)
+	registerTools(s, client)
+
+	if err := server.ServeStdio(s); err != nil {
+		log.Fatalf("memoire-mcp: %v", err)
+	}
+}
+
+// clientFromEnv builds the API client from the MEMOIRE_* variables. It opens
+// no connection and reads no file.
+func clientFromEnv() *apiClient {
 	// MEMOIRE_BASE_URL is the ratified single knob for every API consumer
 	// (memoire:D165, R-10 §3.2); MEMOIRE_ADDR stays as the host:port fallback.
+	// With neither, the client is on the loopback default, and only then may
+	// it go to the hub when that address refuses the connection (hub.go).
 	baseURL := os.Getenv("MEMOIRE_BASE_URL")
+	onDefault := false
 	if baseURL == "" {
 		addr := os.Getenv("MEMOIRE_ADDR")
 		if addr == "" {
-			addr = "127.0.0.1:37778"
+			addr = defaultAddr
+			onDefault = true
 		}
 		baseURL = fmt.Sprintf("http://%s", addr)
 	}
@@ -50,27 +72,21 @@ func main() {
 	tokenFile := os.Getenv("MEMOIRE_TOKEN_FILE")
 	tokenFromEnv := tokenFile != ""
 	tokenPathErr := ""
-	if tokenFile == "" {
-		home := os.Getenv("MEMOIRE_HOME")
-		if home == "" {
-			if userHome, err := os.UserHomeDir(); err != nil {
-				tokenPathErr = fmt.Sprintf("cannot resolve home dir for the default token path: %v (set MEMOIRE_TOKEN_FILE or MEMOIRE_HOME)", err)
-			} else {
-				home = filepath.Join(userHome, ".memoire")
-			}
-		}
-		if home != "" {
-			tokenFile = filepath.Join(home, "token")
+	home := os.Getenv("MEMOIRE_HOME")
+	if home == "" {
+		if userHome, err := os.UserHomeDir(); err == nil {
+			home = filepath.Join(userHome, ".memoire")
+		} else if tokenFile == "" {
+			tokenPathErr = fmt.Sprintf("cannot resolve home dir for the default token path: %v (set MEMOIRE_TOKEN_FILE or MEMOIRE_HOME)", err)
 		}
 	}
-
-	client := newAPIClient(baseURL, tokenFile, tokenFromEnv, tokenPathErr)
-	s := server.NewMCPServer(serverName, serverVersion,
-		server.WithToolCapabilities(false),
-	)
-	registerTools(s, client)
-
-	if err := server.ServeStdio(s); err != nil {
-		log.Fatalf("memoire-mcp: %v", err)
+	if tokenFile == "" && home != "" {
+		tokenFile = filepath.Join(home, "token")
 	}
+
+	c := newAPIClient(baseURL, tokenFile, tokenFromEnv, tokenPathErr)
+	if onDefault && home != "" {
+		c.hub = newHubFallback(defaultAddr, home, os.Getenv("MEMOIRE_FORWARD_TOKEN_FILE"))
+	}
+	return c
 }
