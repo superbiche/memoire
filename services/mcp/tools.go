@@ -28,6 +28,11 @@ const memoryRule = " Memoire is a dated capture log: its hits are raw records of
 
 const memoryFetchBodies = " Fetch the full body of every hit you rely on with memoire_get_observations."
 
+// includeOwnReadsHelp describes the opt-in to the captures of Memoire's own
+// reads, which the API leaves out: a search echoes what it found, so its
+// capture matches the next one (Fibery #3097).
+const includeOwnReadsHelp = "Also serve the captures of earlier Memoire reads (searches and their results), left out by default"
+
 // L0010 R1 = A: the tools are a dated recent raw lookup. They serve raw
 // capture projections only — the API serves them by default, so no
 // include_derived is sent — never ask for derived observations (no
@@ -41,6 +46,7 @@ func registerTools(s *server.MCPServer, c *apiClient) {
 			mcp.WithString("project", mcp.Description("Limit to one project (e.g. 'liaison')")),
 			mcp.WithNumber("days", mcp.Description("Look back this many days by occurred time; default 30, 0 lifts the bound")),
 			mcp.WithNumber("limit", mcp.Description("Max hits, default 20")),
+			mcp.WithBoolean("include_memoire_reads", mcp.Description(includeOwnReadsHelp)),
 		),
 		handleSearch(c),
 	)
@@ -51,6 +57,7 @@ func registerTools(s *server.MCPServer, c *apiClient) {
 			mcp.WithString("project", mcp.Description("Limit to one project")),
 			mcp.WithNumber("days", mcp.Description("Look back this many days by occurred time; default 30, 0 lifts the bound")),
 			mcp.WithNumber("limit", mcp.Description("Max hits, default 15")),
+			mcp.WithBoolean("include_memoire_reads", mcp.Description(includeOwnReadsHelp)),
 		),
 		handleTimeline(c),
 	)
@@ -70,6 +77,7 @@ func registerTools(s *server.MCPServer, c *apiClient) {
 			mcp.WithString("project", mcp.Description("Limit to one project")),
 			mcp.WithNumber("days", mcp.Description("Look back this many days by occurred time; default 30, 0 lifts the bound")),
 			mcp.WithNumber("limit", mcp.Description("Max observations, default 10")),
+			mcp.WithBoolean("include_memoire_reads", mcp.Description(includeOwnReadsHelp)),
 		),
 		handleContext(c),
 	)
@@ -85,6 +93,9 @@ func readFilterParams(request mcp.CallToolRequest, defaultLimit int) url.Values 
 	intParam(params, "limit", request.GetInt("limit", defaultLimit))
 	if after := occurredAfter(request); after > 0 {
 		params.Set("occurred_after", strconv.FormatInt(after, 10))
+	}
+	if request.GetBool("include_memoire_reads", false) {
+		params.Set("include_memoire_reads", "true")
 	}
 	return params
 }
@@ -219,6 +230,9 @@ func handleContext(c *apiClient) toolHandler {
 		}
 		if p := request.GetString("project", ""); p != "" {
 			body["project"] = p
+		}
+		if request.GetBool("include_memoire_reads", false) {
+			body["include_memoire_reads"] = true
 		}
 		var resp struct {
 			Context        string   `json:"context"`

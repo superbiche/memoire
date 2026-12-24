@@ -796,7 +796,7 @@ func TestBM25DefaultReadIsTopK(t *testing.T) {
 			t.Fatalf("open raw: %v", err)
 		}
 		defer raw.Close()
-		query := `EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ` + bm25TwoStageQuerySQL(base)
+		query := `EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ` + bm25TwoStageQuerySQL(base, observationGate(filter, "r"))
 		args = append([]any{ftsToMatchText("hindsight body")}, args...)
 		args = append(args, 100, 20) // the production window M = max(4k, 100), k = 20
 		rows, err := raw.QueryContext(ctx, rebind(EnginePostgres, query), args...)

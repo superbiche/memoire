@@ -262,6 +262,7 @@
       "name": "memoire_context",
       "params": [
         {"name": "days", "type": "number", "required": false},
+        {"name": "include_memoire_reads", "type": "boolean", "required": false},
         {"name": "limit", "type": "number", "required": false},
         {"name": "project", "type": "string", "required": false},
         {"name": "q", "type": "string", "required": true}
@@ -277,6 +278,7 @@
       "name": "memoire_search",
       "params": [
         {"name": "days", "type": "number", "required": false},
+        {"name": "include_memoire_reads", "type": "boolean", "required": false},
         {"name": "limit", "type": "number", "required": false},
         {"name": "project", "type": "string", "required": false},
         {"name": "q", "type": "string", "required": true}
@@ -286,6 +288,7 @@
       "name": "memoire_timeline",
       "params": [
         {"name": "days", "type": "number", "required": false},
+        {"name": "include_memoire_reads", "type": "boolean", "required": false},
         {"name": "limit", "type": "number", "required": false},
         {"name": "project", "type": "string", "required": false}
       ]

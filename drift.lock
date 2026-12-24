@@ -28,7 +28,7 @@ sig = "9d25798cb8671afa"
 [[bindings]]
 doc = "docs/ARCHITECTURE.md"
 target = "scripts/memoire-capture-claude.sh"
-sig = "e8bd70deb2265b30"
+sig = "7a7f38ebdae51b35"
 
 [[bindings]]
 doc = "docs/ARCHITECTURE.md"
@@ -53,7 +53,7 @@ sig = "63709ba0ad8ee340"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "services/mcp/tools.go"
-sig = "772e0eb4363c39c3"
+sig = "57e88d7262371e43"
 
 [[bindings]]
 doc = "docs/RUNBOOK.md"

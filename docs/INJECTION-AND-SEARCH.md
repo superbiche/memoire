@@ -156,6 +156,23 @@ hit-line format above is unchanged; the sibling continuation line it could
 carry for co-derived hits no longer appears, because raw hits carry no
 derivation run.
 
+**Memoire's own reads are left out by default** (Fibery #3097). A search echoes the
+text it found, so its capture matches the next search as well as the evidence does.
+`/v1/search`, `/v1/context` and `/v1/timeline` leave these captures out;
+`include_memoire_reads=true` (query parameter, body field or tool parameter) serves
+them. They are marked, never dropped: `GET /v1/observations` lists them and an id
+always serves its row. Two things identify them, both read-side only:
+
+- **The mark** `source_tool: "memoire"` in the event payload. The Claude Code hook
+  sets it on every `mcp__memoire__*` call. The Codex rollout reader sets it on such a
+  call, on its result (matched by call id), on a code-mode script that calls Memoire's
+  tools and no others, and on the messages of the session-start hook, which Codex
+  stores as developer messages.
+- **The tool name**, for events captured before the mark: the Claude Code hook text,
+  the Codex call and MCP item, the Pi and OpenCode tool entries. An old Codex result
+  holds only a call id, and an old code-mode script needs reading to classify, so both
+  stay visible. Nothing is rewritten.
+
 **The tool descriptions carry the standing rule for the consumer** (operator
 ruling 2026-09-25, `docs/rework/retrieval-consumer/README.md` "Ruled"; text
 rewritten by L0010, 2026-11-01): the memory skill is never loaded by agents,

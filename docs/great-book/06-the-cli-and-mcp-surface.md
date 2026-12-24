@@ -297,6 +297,10 @@ bound; a negative value is treated as the default rather than silently lifting t
 bound; very large values are capped. The tool turns it into the `occurred_after`
 epoch the API takes.
 
+The captures of Memoire's own reads are left out of these three tools: a search
+repeats what it found, and its capture would match the next search as well as the
+evidence does. `include_memoire_reads` serves them too.
+
 Search and timeline return one compact line per hit:
 
 ```

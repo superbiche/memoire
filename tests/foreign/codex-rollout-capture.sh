@@ -58,6 +58,7 @@ set -uo pipefail
 #   token-count  event_msg/token_count is not captured
 #   metadata     the top-level metadata of a record is captured
 #   prov-collision  a payload holding both k and source_k keeps both
+#   own-reads    Memoire's own calls, their results and its hook text are marked
 #   project      the project of a rollout whose directory is gone
 #   equiv        a full pass and any sequence of tail passes give the same ids
 #                and the same content for every capture-all event and every
@@ -1340,6 +1341,39 @@ th-none scratch /nonexistent/scratch/2026-01-02-some-task" ]] \
 }
 
 # ============================================================================
+# T-own-reads - Memoire's own reads are marked
+# ============================================================================
+# source_tool on the call, its result and the hook's message, and on nothing
+# else; the same marks when the result is read by a later run (Fibery #3097).
+t_own_reads() {
+  local d f got want
+  d="$(mkenv own-reads)"; f="$d/ss/rollout-own.jsonl"
+  item() { rec "$1" response_item "$2"; }
+  { meta th-own; started 1 t1
+    item 2 '{"type":"message","role":"developer","content":[{"type":"input_text","text":"# [memoire] pull mode"}]}'
+    item 3 '{"type":"message","role":"developer","content":[{"type":"input_text","text":"# [memoire] pull mode"},{"type":"input_text","text":"other rules"}]}'
+    item 4 '{"type":"function_call","name":"memoire_search","namespace":"mcp__memoire","arguments":"{}","call_id":"own-a"}'
+    item 5 '{"type":"function_call","name":"exec","arguments":"{\"cmd\":\"grep mcp__memoire__ x\"}","call_id":"other-a"}'
+    item 6 '{"type":"function_call_output","call_id":"other-a","output":"mcp__memoire__memoire_search"}'
+    item 7 '{"type":"custom_tool_call","name":"exec","call_id":"own-b","input":"const r = await tools.mcp__memoire__memoire_search({q: 1}); text(r)"}'
+    item 8 '{"type":"custom_tool_call","name":"exec","call_id":"other-b","input":"await tools.mcp__memoire__memoire_search({}); await tools.exec_command({})"}'
+  } > "$f"
+  runad "$d" --tail "$f" >/dev/null 2>&1
+  { item 9 '{"type":"custom_tool_call_output","call_id":"other-b","output":"x"}'
+    item 10 '{"type":"custom_tool_call_output","call_id":"own-b","output":"x"}'
+    item 11 '{"type":"function_call_output","call_id":"own-a","output":"x"}'
+    rec 12 event_msg '{"type":"item_completed","item":{"type":"McpToolCall","server":"memoire","tool":"memoire_search"}}'
+    rec 13 event_msg '{"type":"item_completed","item":{"type":"McpToolCall","server":"other","tool":"search"}}'
+    complete 14 t1; } >> "$f"
+  runad "$d" --tail "$f" >/dev/null 2>&1
+  got="$(qjson "$d" | jq -r 'select(.payload.source_tool == "memoire") | .payload.ordinal' | sort -n | tr '\n' ' ')"
+  want="2 4 7 10 11 12 "
+  [[ "$got" == "$want" ]] || fail "own-reads: marked records $got, want $want"
+  [[ "$(qset "$d")" == "$(fullpass_set "$f")" ]] || fail "own-reads: two tail runs and a full pass differ"
+  [[ "$got" == "$want" ]] && check "T-own-reads: calls of Memoire, their results and its hook message are marked, across two runs"
+}
+
+# ============================================================================
 # T-equiv - a full pass and any sequence of tail passes agree
 # ============================================================================
 # The equality holds for every capture-all event and for every CLOSED turn. It
@@ -1496,7 +1530,7 @@ t_census() {
 }
 
 # ---- run -----------------------------------------------------------------------------
-for t in identity cursor_identity capture time attrib inherit admit text utf8 turn_tail turn_stuck partial_id write_failure segment bound kill term order workdir jq_version redaction_key queue_signal stale_temp signal token_count metadata prov_collision project equiv census; do
+for t in identity cursor_identity capture time attrib inherit admit text utf8 turn_tail turn_stuck partial_id write_failure segment bound kill term order workdir jq_version redaction_key queue_signal stale_temp signal token_count metadata prov_collision project own_reads equiv census; do
   want "$t" || want "${t%%_*}" || continue
   "t_$t"
 done

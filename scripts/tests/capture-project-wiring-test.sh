@@ -173,4 +173,18 @@ out="$(MEMOIRE_CWD="$MON" "$TEXT_SCRIPT" --text hi 2>/dev/null)"
 [[ "$(proj_of "$out")" == "memrepo-key" ]] \
   || fail "text: .memoire project key must win, got '$(proj_of "$out")'"
 
+# --- Memoire's own reads carry a mark (Fibery #3097) --------------------------
+cat > "$TMP/payload-queue" <<'STUBEOF'
+#!/usr/bin/env bash
+while [[ $# -gt 0 ]]; do [[ "$1" == "-payload-file" ]] && cat "$2" > "$STUB_CALLS"; shift; done
+STUBEOF
+chmod +x "$TMP/payload-queue"
+for pair in "mcp__memoire__memoire_search memoire" "mcp__other__search null" "Bash null"; do
+  read -r tool want <<<"$pair"
+  out="$(MEMOIRE_QUEUE_BIN="$TMP/payload-queue" claude_calls "$(jq -nc --arg t "$tool" \
+    '{cwd: "/home/user/projfoo", hook_event_name: "PostToolUse", session_id: "s1", tool_name: $t, tool_use_id: "u1", tool_response: "mcp__memoire__"}')")"
+  [[ "$(jq -r '[.source_tool, .tool_name, .tool_response] | map(tostring) | join(" ")' <<<"$out")" == "$want $tool mcp__memoire__" ]] \
+    || fail "claude: source_tool of $tool must be $want and the payload whole, got '$out'"
+done
+
 echo "capture-project-wiring-test: OK"

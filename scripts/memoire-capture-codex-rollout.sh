@@ -509,6 +509,24 @@ def tagged($next; $x; $st):
   . + {_l: $next, _x: $x} + (if $x == 1 then {_open: ($st | openlist)} else {} end);
 def tagall($next; $st):
   . as $evs | [range(0; length) as $i | $evs[$i] | tagged($next; (if $i == ($evs | length) - 1 then 1 else 0 end); $st)];
+# Whether a record is Memoire reading itself: a call of one of its tools, the
+# result of such a call ($calls: the ids of those still open), or a message of
+# its session-start hook. A code-mode script counts when every tool it calls is
+# one of them. The mark is the payload field source_tool.
+def own_read($top; $pt; $role; $p; $calls):
+  if $top == "event_msg" and $pt == "item_completed" then ($p.item | type) == "object" and $p.item.server == "memoire"
+  elif $top != "response_item" then false
+  elif $pt == "function_call" then
+    $p.namespace == "mcp__memoire" or (($p.name | type) == "string" and ($p.name | startswith("mcp__memoire__")))
+  elif $pt == "custom_tool_call" then
+    ($p.input | type) == "string" and ($p.input | contains("mcp__memoire__"))
+    and ([$p.input | scan("\\btools(?:\\.|\\[\\s*[\"\u0027`])([A-Za-z0-9_]+)") | .[0]]
+         | length > 0 and all(startswith("mcp__memoire__")))
+  elif $pt == "function_call_output" or $pt == "custom_tool_call_output" then
+    ($p.call_id | type) == "string" and ($calls | index($p.call_id)) != null
+  elif $pt == "message" and $role == "developer" then
+    ($p.content | type) == "array" and ([$p.content[] | objects | .text | strings] | length > 0 and all(startswith("# [memoire] ")))
+  else false end;
 def evtype($top; $pt; $role):
   if $top == "response_item" and $pt == "message" then
     (if $role == "assistant" then "codex_assistant_message"
@@ -541,11 +559,12 @@ def evtype($top; $pt; $role):
   elif $top == "inter_agent_communication_metadata" then "codex_agent_trigger"
   else "codex_record" end;
 
-def record_payload($rec; $raw; $p; $top; $pt; $idx; $line; $own; $legacy):
+def record_payload($rec; $raw; $p; $top; $pt; $idx; $line; $own; $legacy; $mem):
   ($p | enc($raw)) as $clean
   | ($rec | del(.type, .timestamp, .payload, .ordinal)) as $extra
   | ({thread_id: $thread, ordinal: $idx, line: $line, rollout_file: $rel, record_type: $top}
-     + (if $pt != "" then {record_payload_type: $pt} else {} end)) as $prov
+     + (if $pt != "" then {record_payload_type: $pt} else {} end)
+     + (if $mem then {source_tool: "memoire"} else {} end)) as $prov
   | ($clean | prov_merge($prov))
     + (if $own then {} else {inherited: true} end)
     + (if $legacy then {legacy_ui: true} else {} end)
@@ -556,7 +575,7 @@ def record_payload($rec; $raw; $p; $top; $pt; $idx; $line; $own; $legacy):
               + (($x | del(.metadata)) as $rest | if ($rest | length) > 0 then {record_extra: $rest} else {} end)
        else {} end);
 
-# One record. Input: the state {ln, st}; output: the state with .ev = the
+# One record. Input: the state {ln, st, mc} (mc: open calls of Memoire); output: the state with .ev = the
 # events this record yields (only from $emit_from on: earlier lines are
 # replayed to rebuild the open turns and emit nothing).
 def step($raw):
@@ -598,6 +617,11 @@ def step($raw):
       | (if ($p.turn_id | type) == "string" then $p.turn_id else "" end) as $turnid
       | (if $own and $top == "event_msg" and ($pt == "user_message" or $pt == "agent_message" or $pt == "agent_reasoning")
          then true else false end) as $legacy
+      | own_read($top; $pt; $role; $p; .mc // []) as $mem
+      | (if $mem and ($p.call_id | type) == "string"
+         then .mc = (if $pt == "function_call" or $pt == "custom_tool_call"
+                     then (.mc // []) + [$p.call_id] else (.mc // []) - [$p.call_id] end)
+         else . end)
       | (if (.st | length) > 0
          then .st[-1].last_idkey = $idkey | .st[-1].last_ts = $ts else . end)
       | (if $kind == "ASST" and (.st | length) > 0
@@ -620,7 +644,7 @@ def step($raw):
       | .st as $st
       | .ev = (if ($emit and $kind != "SK")
                then ([mkev("codex:" + $thread + ":" + $idkey; evtype($top; $pt; $role); $ts; "";
-                          record_payload($rec; $raw; $p; $top; $pt; $idx; $line; $own; $legacy))]
+                          record_payload($rec; $raw; $p; $top; $pt; $idx; $line; $own; $legacy; $mem))]
                     + (if $closed != null and $closed.nmsg > 0
                        then [mkev("codex:" + $thread + ":t" + $idkey; "codex_assistant_turn"; $ts; $closed.text;
                                   ($p | enc($raw))

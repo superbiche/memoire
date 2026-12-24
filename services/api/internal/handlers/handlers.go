@@ -563,6 +563,7 @@ func (h Handler) SearchGET(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	filter.ExcludeOwnReads = r.URL.Query().Get("include_memoire_reads") != "true"
 	h.search(w, r, r.URL.Query().Get("q"), filter)
 }
 
@@ -582,6 +583,9 @@ func (h Handler) SearchPOST(w http.ResponseWriter, r *http.Request) {
 		CanInstruct        bool   `json:"can_instruct"`
 		Hybrid             *bool  `json:"hybrid"`
 		OccurredAfterEpoch int64  `json:"occurred_after"`
+		// IncludeMemoireReads keeps the captures of Memoire's own reads,
+		// left out by default (Fibery #3097).
+		IncludeMemoireReads bool `json:"include_memoire_reads"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -604,6 +608,7 @@ func (h Handler) SearchPOST(w http.ResponseWriter, r *http.Request) {
 		CanInstruct:        body.CanInstruct,
 		Hybrid:             body.Hybrid,
 		OccurredAfterEpoch: body.OccurredAfterEpoch,
+		ExcludeOwnReads:    !body.IncludeMemoireReads,
 	}
 	if err := gateDefaultRawReads(body.IncludeDerived, &filter); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -628,6 +633,9 @@ func (h Handler) Context(w http.ResponseWriter, r *http.Request) {
 		CanInstruct        bool   `json:"can_instruct"`
 		Hybrid             *bool  `json:"hybrid"`
 		OccurredAfterEpoch int64  `json:"occurred_after"`
+		// IncludeMemoireReads keeps the captures of Memoire's own reads,
+		// left out by default (Fibery #3097).
+		IncludeMemoireReads bool `json:"include_memoire_reads"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -654,6 +662,7 @@ func (h Handler) Context(w http.ResponseWriter, r *http.Request) {
 		CanInstruct:        body.CanInstruct,
 		Hybrid:             body.Hybrid,
 		OccurredAfterEpoch: body.OccurredAfterEpoch,
+		ExcludeOwnReads:    !body.IncludeMemoireReads,
 	}
 	if err := gateDefaultRawReads(body.IncludeDerived, &filter); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -692,6 +701,7 @@ func (h Handler) Timeline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
+	filter.ExcludeOwnReads = r.URL.Query().Get("include_memoire_reads") != "true"
 	hits, err := h.store.TimelineWithFilter(r.Context(), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)

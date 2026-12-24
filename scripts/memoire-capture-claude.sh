@@ -155,7 +155,7 @@ fi
 
 payload_file="$(mktemp "${TMPDIR:-/tmp}/memoire-claude-payload.XXXXXX.json")"
 cleanup() {
-  rm -f "$payload_file" "$payload_file.pat"
+  rm -f "$payload_file" "$payload_file.pat" "$payload_file.marked"
 }
 trap cleanup EXIT
 
@@ -255,6 +255,13 @@ elif [[ -n "$SESSION_ID" && ( "$EVENT_TYPE" == "claude_SessionStart" || "$EVENT_
   source_event_id="claude-session-marker-$(printf '%s' "$SESSION_ID:$EVENT_TYPE" | sha256sum | awk '{print $1}')"
 else
   source_event_id="claude-payload-$(sha256sum "$payload_file" | awk '{print $1}')"
+fi
+
+# Memoire's own reads are marked, not dropped: their results echo what they found,
+# and the reads leave them out by default (Fibery #3097).
+if [[ "$tool_name" == mcp__memoire__* ]]; then
+  (umask 077; jq -c '.source_tool = "memoire"' "$payload_file" > "$payload_file.marked") 2>/dev/null \
+    && mv -f "$payload_file.marked" "$payload_file"
 fi
 
 args=(
