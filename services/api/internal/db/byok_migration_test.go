@@ -44,7 +44,7 @@ func TestByokMigrationPreservesRuns(t *testing.T) {
 	}
 
 	dbPath := filepath.Join(t.TempDir(), "memoire.db")
-	old, err := Open(dbPath, oldDir)
+	old, err := openAsBuild(dbPath, oldDir, 15)
 	if err != nil {
 		t.Fatal(err)
 	}

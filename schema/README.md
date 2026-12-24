@@ -38,6 +38,12 @@ Forbidden:
 Every migration lands in both `schema/` and `schema-pg/`, under the same name.
 `schema-pg/0001_baseline.sql` covers `schema/0001` to `schema/0012`; after it,
 `schema/` number N pairs with `schema-pg/` number N - 11 (`0013` with `0002`).
+
+A new migration also raises `requiredSchemaVersion` in
+`services/api/internal/db/store.go`. A program that writes the schema applies
+its migrations or refuses to start, and that number is how it knows that the
+schema directory it was given is older than the build. A store ahead of the
+build stays usable.
 Each file inserts its own number into `schema_version`: a file without that
 seed is skipped silently. When one engine needs no change, its twin still
 exists and carries only the seed.
