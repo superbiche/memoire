@@ -188,7 +188,9 @@ new_home v3
 DB="$(copy_db v3)"
 mkdir -p "$CURS"; chmod 700 "$CURS"
 # the cursor the v1 mapping left for ses_v01: position at the frozen message, k=m
-jq -n --arg ix "$(printf '%s' msg_v01a | xxd -p | tr -d '\n' | tr 'a-f' 'A-F')" \
+ix="$(sqlite3 :memory: "SELECT hex('msg_v01a');")"   # as the adapter wrote it
+[[ "$ix" == 6D73675F76303161 ]] || fail "V3: setup: the cursor needs the id in hex, got '$ix'"
+jq -n --arg ix "$ix" \
   '{v: 3, session_id: "ses_v01", p: {mu: 1700000100000, k: "m", idhex: $ix, facts_mu: 1700000100000, todo: "", inputs_mu: 0, epoch_id: "", perm_mu: 1700000001000, done_sig: "1700000100000.1700000100000.1700000002500.2.2.///"}, f: {}, turns: ["msg_v01a"], updated_at: "2026-10-06T00:00:00+02:00"}' >"$CURS/ses_v01.json"
 oc "$DB" --full ses_v01 >/dev/null 2>"$SCRATCH/v3.err" || fail "V3: run failed"
 [[ "$(qcount)" == "4" ]] || fail "V3: a migrated session resumes after its v1 position: facts (session changed) + 3 events of the edited row, got $(qcount): $(qids | tr '\n' ' ')"
