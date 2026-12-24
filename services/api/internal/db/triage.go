@@ -203,13 +203,13 @@ func (in TriageSuggestionInput) Validate() error {
 
 // TriageSuggestion is a stored suggestion as read back.
 type TriageSuggestion struct {
-	ID               int64  `json:"id"`
-	ObservationID    int64  `json:"observation_id"`
-	Stage            int    `json:"stage"`
-	PromptVersion    string `json:"prompt_version"`
-	Model            string `json:"model"`
-	Actor            string `json:"actor"`
-	SuggestedVerdict string `json:"suggested_verdict"`
+	ID               int64    `json:"id"`
+	ObservationID    int64    `json:"observation_id"`
+	Stage            int      `json:"stage"`
+	PromptVersion    string   `json:"prompt_version"`
+	Model            string   `json:"model"`
+	Actor            string   `json:"actor"`
+	SuggestedVerdict string   `json:"suggested_verdict"`
 	ReasonGenre      string   `json:"reason_genre,omitempty"`
 	ReasonText       string   `json:"reason_text,omitempty"`
 	Arm              string   `json:"arm,omitempty"`

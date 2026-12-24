@@ -298,7 +298,7 @@ func TestNonObjectMetadataIsNeverReplaced(t *testing.T) {
 	}
 	b2, _ := os.ReadFile(res2.Path)
 	s2 := string(b2)
-	if strings.Contains(s2, "AKIA" + "IOSFODNN7EXAMPLE") || !strings.Contains(s2, `"metadata": "opaque"`) || strings.Contains(s2, `"redactions"`) {
+	if strings.Contains(s2, "AKIA"+"IOSFODNN7EXAMPLE") || !strings.Contains(s2, `"metadata": "opaque"`) || strings.Contains(s2, `"redactions"`) {
 		t.Fatalf("hit-bearing event with string metadata: body redacted, metadata untouched, no annotation:\n%s", s2)
 	}
 	body := []byte(`{"schema_version":1,"project":"memoire-test","session_id":"http-array","source_adapter":"curl","event_type":"note","payload":{"m":"key AKIA` +
@@ -309,7 +309,7 @@ func TestNonObjectMetadataIsNeverReplaced(t *testing.T) {
 	}
 	b3, _ := os.ReadFile(res3.Path)
 	s3 := string(b3)
-	if strings.Contains(s3, "AKIA" + "IOSFODNN7EXAMPLE") || !strings.Contains(s3, `"metadata":[1,2]`) || strings.Contains(s3, "redaction_rules_version") {
+	if strings.Contains(s3, "AKIA"+"IOSFODNN7EXAMPLE") || !strings.Contains(s3, `"metadata":[1,2]`) || strings.Contains(s3, "redaction_rules_version") {
 		t.Fatalf("HTTP: array metadata must stay byte-identical and unstamped while the body is redacted:\n%s", s3)
 	}
 }
@@ -388,7 +388,7 @@ func TestWriteBytesRedactsHTTPEnvelopes(t *testing.T) {
 	}
 	b, _ := os.ReadFile(res.Path)
 	s := string(b)
-	if strings.Contains(s, "AKIA" + "IOSFODNN7EXAMPLE") {
+	if strings.Contains(s, "AKIA"+"IOSFODNN7EXAMPLE") {
 		t.Fatalf("secret survived HTTP backstop:\n%s", s)
 	}
 	if !strings.Contains(s, `"redactions"`) {
@@ -407,15 +407,15 @@ func TestWriteStampsLiaisonEvidenceContractViolation(t *testing.T) {
 		SessionID:     "echo-violation",
 		SourceAdapter: "liaison-evidence",
 		EventType:     "liaison_evidence",
-		Text:          `{"liaison_evidence_observation":{"task_ref":"key AKIA` +
-		`IOSFODNN7EXAMPLE leaked"},"schema_version":1}`,
+		Text: `{"liaison_evidence_observation":{"task_ref":"key AKIA` +
+			`IOSFODNN7EXAMPLE leaked"},"schema_version":1}`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(res.Path)
 	s := string(b)
-	if strings.Contains(s, "AKIA" + "IOSFODNN7EXAMPLE") {
+	if strings.Contains(s, "AKIA"+"IOSFODNN7EXAMPLE") {
 		t.Fatalf("secret survived the backstop:\n%s", s)
 	}
 	if !strings.Contains(s, `"redaction_contract_violation": true`) {
@@ -447,14 +447,14 @@ func TestWriteBytesStampsViolationFromEnvelopeAdapter(t *testing.T) {
 	body := []byte(`{"schema_version":1,"project":"liaison","session_id":"http-echo",` +
 		`"source_adapter":"liaison-evidence","event_type":"liaison_evidence",` +
 		`"payload":{},"text":"key AKIA` +
-			`IOSFODNN7EXAMPLE leaked"}`)
+		`IOSFODNN7EXAMPLE leaked"}`)
 	res, err := WriteBytes(context.Background(), cfg, "http", body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(res.Path)
 	s := string(b)
-	if strings.Contains(s, "AKIA" + "IOSFODNN7EXAMPLE") {
+	if strings.Contains(s, "AKIA"+"IOSFODNN7EXAMPLE") {
 		t.Fatalf("secret survived HTTP backstop:\n%s", s)
 	}
 	if !strings.Contains(s, `"redaction_contract_violation":true`) {
@@ -464,7 +464,7 @@ func TestWriteBytesStampsViolationFromEnvelopeAdapter(t *testing.T) {
 	other := []byte(`{"schema_version":1,"project":"x","session_id":"http-other",` +
 		`"source_adapter":"curl","event_type":"note",` +
 		`"payload":{},"text":"key AKIA` +
-			`IOSFODNN7EXAMPLE leaked"}`)
+		`IOSFODNN7EXAMPLE leaked"}`)
 	res2, err := WriteBytes(context.Background(), cfg, "http", other)
 	if err != nil {
 		t.Fatal(err)

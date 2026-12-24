@@ -407,21 +407,21 @@ type ObservationSibling struct {
 func (h *SearchHit) syncOccurredAt() { h.CapturedAtEpoch = h.OccurredAtEpoch }
 
 type ObservationFilter struct {
-	Project         string `json:"project,omitempty"`
-	SessionID       string `json:"session_id,omitempty"`
-	Kind            string `json:"kind,omitempty"`
-	ExcludeKind     string `json:"exclude_kind,omitempty"`
+	Project     string `json:"project,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	ExcludeKind string `json:"exclude_kind,omitempty"`
 	// OccurredAfterEpoch, when positive, bounds results to observations
 	// whose occurred_at_epoch is at or after it: the L0010 dated read
 	// window. Zero is no bound, additive like Limit; the handler layer
 	// parses and rejects malformed or negative values before the filter is
 	// ever built, so the store only ever sees a sane epoch.
-	OccurredAfterEpoch int64 `json:"occurred_after,omitempty"`
-	ReviewState     string `json:"review_state,omitempty"`
-	DerivationRunID string `json:"derivation_run_id,omitempty"`
-	Limit           int    `json:"limit,omitempty"`
-	IncludeNoise    bool   `json:"include_noise,omitempty"`
-	IncludeProposed bool   `json:"include_proposed,omitempty"`
+	OccurredAfterEpoch int64  `json:"occurred_after,omitempty"`
+	ReviewState        string `json:"review_state,omitempty"`
+	DerivationRunID    string `json:"derivation_run_id,omitempty"`
+	Limit              int    `json:"limit,omitempty"`
+	IncludeNoise       bool   `json:"include_noise,omitempty"`
+	IncludeProposed    bool   `json:"include_proposed,omitempty"`
 	// CanInstruct, when true, restricts results to elevated observations
 	// (can_instruct=1) — the operating-notes injection read. Additive opt-in
 	// like IncludeProposed: false adds no clause at all, it does NOT mean

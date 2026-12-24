@@ -116,7 +116,6 @@ func main() {
 	fmt.Println("written", *outPath)
 }
 
-
 // guardOutPath refuses an -out path that aliases any input. Inputs exist;
 // out may not yet — its parent directory is resolved instead.
 func guardOutPath(out string, inputs ...string) error {

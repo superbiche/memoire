@@ -189,7 +189,7 @@ func TestPGApplyMatchesSQLiteRedactsAndConverges(t *testing.T) {
 	kp := keyPath(t)
 	sqlitePath := openFixture(t)
 
-	if n := tsvCount(t, pg, "AKIA" + "ABCDEFGHIJKLMNOP"); n != 1 {
+	if n := tsvCount(t, pg, "AKIA"+"ABCDEFGHIJKLMNOP"); n != 1 {
 		t.Fatalf("fixture text_tsv must find the planted AWS key, got %d", n)
 	}
 
@@ -245,7 +245,7 @@ func TestPGApplyMatchesSQLiteRedactsAndConverges(t *testing.T) {
 	}
 
 	// The generated search column follows the rewritten text.
-	if n := tsvCount(t, pg, "AKIA" + "ABCDEFGHIJKLMNOP"); n != 0 {
+	if n := tsvCount(t, pg, "AKIA"+"ABCDEFGHIJKLMNOP"); n != 0 {
 		t.Fatalf("text_tsv still finds the AWS key after apply: %d", n)
 	}
 

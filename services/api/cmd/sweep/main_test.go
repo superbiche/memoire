@@ -89,7 +89,7 @@ func TestRunDrivesRealCLIDoor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(redacted, []byte("AKIA" + "IOSFODNN7EXAMPLE")) {
+	if bytes.Contains(redacted, []byte("AKIA"+"IOSFODNN7EXAMPLE")) {
 		t.Fatalf("CLI output still contains secret:\n%s", string(redacted))
 	}
 	if _, err := os.Stat(quarantineOut); err != nil {

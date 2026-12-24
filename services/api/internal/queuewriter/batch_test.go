@@ -194,7 +194,7 @@ func TestBatchRedactionKeyCreatedOnce(t *testing.T) {
 	markers := map[string]int{}
 	for _, r := range res {
 		body, _ := os.ReadFile(r.Path)
-		if strings.Contains(string(body), "AKIA" + "IOSFODNN7EXAMPLE") {
+		if strings.Contains(string(body), "AKIA"+"IOSFODNN7EXAMPLE") {
 			t.Fatal("secret survived redaction")
 		}
 		i := strings.Index(string(body), "[REDACTED:")

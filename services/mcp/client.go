@@ -90,13 +90,13 @@ func (c *apiClient) loadTokenLocked() error {
 
 // searchHit mirrors the API's search/timeline hit shape (db.SearchHit).
 type searchHit struct {
-	ID              int64  `json:"id"`
-	SessionID       string `json:"session_id,omitempty"`
-	Project         string `json:"project"`
-	Kind            string `json:"kind"`
-	ReviewState     string `json:"review_state"`
-	Text    string `json:"text,omitempty"`
-	Snippet string `json:"snippet"`
+	ID          int64  `json:"id"`
+	SessionID   string `json:"session_id,omitempty"`
+	Project     string `json:"project"`
+	Kind        string `json:"kind"`
+	ReviewState string `json:"review_state"`
+	Text        string `json:"text,omitempty"`
+	Snippet     string `json:"snippet"`
 	// CapturedAtEpoch is the legacy alias the server has always served for
 	// the observation's occurred_at; OccurredAtEpoch is the honest name it
 	// serves alongside it. An older server sends only the alias, so the

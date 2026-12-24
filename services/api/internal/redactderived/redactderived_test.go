@@ -66,11 +66,11 @@ func fixtureStmts(t *testing.T) []string {
 		                    payload_json, text, occurred_at_epoch, received_at_epoch)
 		 VALUES ('k1', 's1', 'memoire', 'claude-code', 'PostToolUse',
 		         '/home/x/sk-` +
-		         `testfakecwd123456789012345/repo',
+			`testfakecwd123456789012345/repo',
 		         '{"cmd":"export GITHUB_TOKEN=ghp_` +
-		         `abcdefghijklmnopqrstuvwxyz0123456789"}',
+			`abcdefghijklmnopqrstuvwxyz0123456789"}',
 		         'the key is sk-` +
-		         `testfake123456789012345678 right here', 100, 100)`,
+			`testfake123456789012345678 right here', 100, 100)`,
 		`INSERT INTO events(idempotency_key, session_id, project, source_adapter, event_type, cwd,
 		                    payload_json, text, occurred_at_epoch, received_at_epoch)
 		 VALUES ('k2', 's1', 'memoire', 'claude-code', 'PostToolUse', '/home/x/repo',
@@ -79,7 +79,7 @@ func fixtureStmts(t *testing.T) []string {
 		`INSERT INTO observations(project, session_id, kind, text, occurred_at_epoch, created_at_epoch,
 		                          review_state, provenance)
 		 VALUES ('memoire', 's1', 'fact', 'aws key AKIA` +
-		         `ABCDEFGHIJKLMNOP was used', 100, 100,
+			`ABCDEFGHIJKLMNOP was used', 100, 100,
 		         'accepted', 'inferred')`,
 		`INSERT INTO observations(project, session_id, kind, text, occurred_at_epoch, created_at_epoch,
 		                          review_state, provenance, can_instruct)
@@ -240,7 +240,7 @@ func TestApplyRedactsAllSurfacesAndConverges(t *testing.T) {
 	dbPath := openFixture(t)
 	kp := keyPath(t)
 
-	if n := ftsCount(t, dbPath, "AKIA" + "ABCDEFGHIJKLMNOP"); n != 1 {
+	if n := ftsCount(t, dbPath, "AKIA"+"ABCDEFGHIJKLMNOP"); n != 1 {
 		t.Fatalf("fixture FTS must find the planted AWS key, got %d", n)
 	}
 
@@ -315,7 +315,7 @@ func TestApplyRedactsAllSurfacesAndConverges(t *testing.T) {
 	}
 
 	// FTS synced through the external-content AU trigger.
-	if n := ftsCount(t, dbPath, "AKIA" + "ABCDEFGHIJKLMNOP"); n != 0 {
+	if n := ftsCount(t, dbPath, "AKIA"+"ABCDEFGHIJKLMNOP"); n != 0 {
 		t.Fatalf("FTS still finds the AWS key after apply: %d", n)
 	}
 	if n := ftsCount(t, dbPath, "REDACTED"); n == 0 {

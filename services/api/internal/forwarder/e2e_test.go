@@ -91,7 +91,10 @@ func TestEndToEndForwardCustodyAndIdempotency(t *testing.T) {
 	}
 
 	// Snapshot pending bytes so the crash-before-delete can be replayed.
-	type saved struct{ name string; body []byte }
+	type saved struct {
+		name string
+		body []byte
+	}
 	var snapshot []saved
 	for _, e := range mustDir(t, cfg.Queue.Pending) {
 		b, err := os.ReadFile(filepath.Join(cfg.Queue.Pending, e.Name()))

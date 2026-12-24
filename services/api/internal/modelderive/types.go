@@ -98,9 +98,9 @@ type Limits struct {
 // inspection metadata only and is excluded from run idempotency per
 // docs/MODEL-PROVIDER.md "Model Identity And Idempotency".
 type Request struct {
-	Provider          string
-	Model             string
-	EndpointID        string
+	Provider   string
+	Model      string
+	EndpointID string
 	// Dialect is the byok wire protocol (openai-v1 | anthropic), recorded in
 	// run metadata for audit. Like EndpointID it is transport identity, not
 	// model identity, and is excluded from run idempotency
