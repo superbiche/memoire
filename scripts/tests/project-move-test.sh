@@ -10,8 +10,9 @@ set -euo pipefail
 # then runs ONE double-gated --apply against a throwaway COPY of the fixture
 # to assert the identity-table re-key end-state. Sections 7-9 (Fibery #237)
 # apply to copies of a fully migrated store: derive_intents, a target that
-# already holds rows, refused scopes. It NEVER touches the live store —
-# everything lives under mktemp.
+# already holds rows, refused scopes. Section 10 (Fibery #3582): an alias that
+# is another entry's key. It NEVER touches the live store — everything lives
+# under mktemp.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/memoire-project-move.sh"
@@ -285,4 +286,56 @@ for scope in /home/ops /home/ops/ /home/ops//; do
   grep -q 'events        (cwd component-boundary match) : 6' <<<"$out" || fail "scope '$scope': expected the 6 fixture events"
 done
 
-echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes"
+# --- Fibery #3582 ----------------------------------------------------------
+
+# 10. An alias (or a display) that is another entry's KEY is ambiguous, whether
+#     or not that entry has a `display`: the value-keyed statements would hand
+#     that entry's roots, runs and alerts to the entry that lists the alias.
+ALIASED="$TMP/aliased.db"
+cp "$FULL" "$ALIASED"
+sqlite3 "$ALIASED" <<'SQL'
+DELETE FROM project_roots;
+DELETE FROM project_identity_alerts;
+INSERT INTO project_roots(project,root,source,first_seen_epoch,last_seen_epoch) VALUES
+ ('beta','/home/ops/dev/beta','registry',700,701),
+ ('alpha-old','/home/ops/old/alpha','basename',702,703);
+INSERT INTO project_identity_alerts(project,root,known_root,source,first_seen_epoch,last_seen_epoch,event_count) VALUES
+ ('beta','/home/ops/else/beta','/home/ops/dev/beta','basename',710,711,3);
+INSERT INTO derivation_runs(id,project,session_id,provider,data_boundary,derivation_version,input_hash,window_start_epoch,window_end_epoch,status,created_at_epoch) VALUES
+ ('dr_beta','beta','s_beta','rules','local','1','hb',720,720,'done',720),
+ ('dr_alpha','alpha-old','s_alpha','rules','local','1','ha',721,721,'done',721);
+SQL
+alias_registry() { # <file> <alpha fields> <beta fields>
+  printf '{"schema":"liaison-memoire-projects/1","projects":{"alpha":{%s"paths":["/home/ops/dev/alpha-home"]},"beta":{%s"paths":["/home/ops/dev/beta"]}}}\n' \
+    "$2" "$3" > "$1"
+}
+RUN_ROWS="SELECT id,project FROM derivation_runs WHERE id IN ('dr_alpha','dr_beta') ORDER BY id;"
+alias_case() { # <label> <alpha fields> <beta fields>
+  local label="$1" reg="$TMP/alias-registry.json" db="$TMP/alias-case.db" out
+  alias_registry "$reg" "$2" "$3"
+  cp "$ALIASED" "$db"
+  out="$(bash "$SCRIPT" --db "$db" --plan "$reg")" || fail "$label: dry-run failed"
+  grep -qE 'NOT re-keyable by value: beta$' <<<"$out" || fail "$label: 'beta' must be reported as ambiguous"
+  grep -q "value 'beta' -> 'alpha' REFUSED" <<<"$out" || fail "$label: the refusal must name the alias and its entry"
+  if grep -q '^WARNINGS: none' <<<"$out"; then fail "$label: plan reports no warning"; fi
+  if grep -E "^(UPDATE|DELETE)" <<<"$out" | grep -qE "project IN \([^)]*'beta'"; then
+    fail "$label: 'beta' is in a value list"
+  fi
+  move "$db" --plan "$reg" >/dev/null || fail "$label: apply failed"
+  # beta keeps its own rows; the unambiguous alias of alpha still moves.
+  check "$label: roots" "beta|/home/ops/dev/beta|registry|700|701;alpha|/home/ops/old/alpha|basename|702|703;" "$(q "$db" "$ROOT_ROWS")"
+  check "$label: alerts" "beta|/home/ops/else/beta|/home/ops/dev/beta|basename|710|711|3;" "$(q "$db" "$ALERT_ROWS")"
+  check "$label: runs" "dr_alpha|alpha;dr_beta|beta;" "$(q "$db" "$RUN_ROWS")"
+}
+alias_case "alias = key, no display"      '"aliases":["beta","alpha-old"],' ''
+alias_case "alias = key, null display"    '"aliases":["beta","alpha-old"],' '"display":null,'
+alias_case "alias = key, other display"   '"aliases":["beta","alpha-old"],' '"display":"b",'
+alias_case "alias = key, same display"    '"aliases":["beta","alpha-old"],' '"display":"beta",'
+alias_case "display = key, no display"    '"display":"beta","aliases":["alpha-old"],' ''
+
+#     An entry that repeats its own key is not a collision.
+alias_registry "$TMP/own-key.json" '"display":"alpha","aliases":["alpha","alpha-old"],' '"aliases":["beta"],'
+out="$(bash "$SCRIPT" --db "$ALIASED" --plan "$TMP/own-key.json")" || fail "own key: dry-run failed"
+grep -q '^WARNINGS: none' <<<"$out" || fail "own key: an entry must not collide with itself"
+
+echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions"

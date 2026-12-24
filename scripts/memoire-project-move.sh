@@ -86,7 +86,9 @@ set -uo pipefail
 #   retrievable because it lives in the registry entry's `aliases`, which the
 #   READ path consults. This tool re-keys stored rows; it does not write aliases
 #   into any table. Alias values are used ONLY as extra current-project values to
-#   match derivation_runs (whose rows carry no cwd/session link to disambiguate).
+#   match derivation_runs and the 0010 identity tables (whose rows carry no cwd
+#   to disambiguate). In plan mode a value that is also another entry's key,
+#   display or alias is refused and reported: it may name that entry's rows.
 # ---------------------------------------------------------------------------
 #
 # ENV
@@ -323,7 +325,7 @@ process_derivation() {
   if [[ ${#unsafe[@]} -gt 0 ]]; then
     local u; for u in "${unsafe[@]}"; do
       local n; n="$(ro "SELECT count(*) FROM derivation_runs WHERE project='$(sqlit "$u")';")"
-      warn "derivation_runs value '${u}' -> '${id}' REFUSED: value is ambiguous (maps to multiple targets / spans other paths). ${n} run(s) left untouched — derivation_runs has no cwd to split by; needs session-level re-key or a morning ruling."
+      warn "derivation_runs value '${u}' -> '${id}' REFUSED: value is ambiguous (maps to multiple targets / spans other paths). ${n} run(s) left untouched, and any project_roots / project_identity_alerts of that value — these tables have no cwd to split by; needs session-level re-key or a morning ruling."
     done
   fi
 }
@@ -354,15 +356,16 @@ elif [[ "$MODE" == "plan" ]]; then
   banner "$MODE"
   printf 'registry: %s\n' "$PLAN_FILE"
 
-  # Cross-entry value-collision map: any (display|alias) value that appears in
-  # more than one entry cannot be re-keyed by value alone.
+  # Cross-entry value-collision map: any (key|display|alias) value that appears
+  # in more than one entry cannot be re-keyed by value alone. The key counts for
+  # every entry, `display` or not: rows stored under it are that entry's own.
   mapfile -t AMBIGUOUS_VALUES < <(
     jq -r '.projects | to_entries[] | .key as $k
-           | ([.value.display] + (.value.aliases // []))[] | select(. != null) | "\(.)\t\($k)"' "$PLAN_FILE" \
+           | ([$k, .value.display] + (.value.aliases // []))[] | select(. != null) | "\(.)\t\($k)"' "$PLAN_FILE" \
     | awk -F'\t' '{ if (!seen[$1 SUBSEP $2]++) cnt[$1]++ } END { for (v in cnt) if (cnt[v]>1) print v }'
   )
   if [[ ${#AMBIGUOUS_VALUES[@]} -gt 0 ]]; then
-    warn "derivation_runs: value(s) shared by multiple entries and NOT re-keyable by value: ${AMBIGUOUS_VALUES[*]}"
+    warn "derivation_runs, project_roots, project_identity_alerts: value(s) shared by multiple entries and NOT re-keyable by value: ${AMBIGUOUS_VALUES[*]}"
   fi
 
   mapfile -t KEYS < <(jq -r '.projects | keys[]' "$PLAN_FILE")
