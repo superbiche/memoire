@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -162,4 +163,23 @@ func TestMemoryUsageProjection(t *testing.T) {
 func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+// Postgres text refuses a split rune and a NUL, and one bad reason fails the
+// whole event there, so the stored reason is valid on both engines.
+func TestUsageReasonIsValidText(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"trimmed", "  carried it \n", "carried it"},
+		{"blank", " \t ", ""},
+		{"nul", "a\x00b", "ab"},
+		{"only nul", " \x00 ", ""},
+		{"at the bound", strings.Repeat("a", 1998) + "é", strings.Repeat("a", 1998) + "é"},
+		{"ascii cut", strings.Repeat("a", 2001), strings.Repeat("a", 2000)},
+		{"cut inside é", strings.Repeat("a", 1999) + "é", strings.Repeat("a", 1999)},
+		{"cut inside a four-byte rune", strings.Repeat("a", 1997) + "😀b", strings.Repeat("a", 1997)},
+	} {
+		if got := usageReason(tc.in); got != tc.want {
+			t.Errorf("%s: %d bytes %.20q, want %d bytes %.20q", tc.name, len(got), got, len(tc.want), tc.want)
+		}
+	}
 }

@@ -5,6 +5,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 )
@@ -63,6 +64,29 @@ type memoryUsagePayload struct {
 	} `json:"verdicts"`
 }
 
+// usageReasonMaxBytes bounds the stored reason line; the event payload keeps
+// the full text.
+const usageReasonMaxBytes = 2000
+
+// usageReason is the stored form of a reason line. The cut lands on a rune
+// boundary and NUL is dropped: Postgres text refuses both a split rune and a
+// NUL, which would fail the ingest of the whole event there, and the copy of a
+// SQLite row that holds one.
+func usageReason(reason string) string {
+	reason = strings.TrimSpace(strings.ReplaceAll(reason, "\x00", ""))
+	if len(reason) > usageReasonMaxBytes {
+		reason = strings.ToValidUTF8(reason[:usageReasonMaxBytes], "")
+	}
+	return reason
+}
+
+// ProjectMemoryUsage exposes the ingest projection to the replay lane
+// (pgshadow), which writes events through its own statements: one
+// implementation decides which verdicts become rows. tx speaks eng.
+func ProjectMemoryUsage(ctx context.Context, tx *sql.Tx, eng Engine, eventID int64, in EventInput, payload json.RawMessage, occurred int64) error {
+	return projectMemoryUsageTx(ctx, dbtx{tx: tx, eng: eng}, eventID, in, payload, occurred)
+}
+
 // projectMemoryUsageTx writes the observation_usage rows of one memory_usage
 // event inside the ingest transaction. A verdict is projected only when its id
 // is in the event's served_ids (ids named must be a subset of ids served: an
@@ -70,7 +94,7 @@ type memoryUsagePayload struct {
 // signal). Ids that name no observation row are skipped (WHERE EXISTS), duplicates are ignored (unique index + insertIgnore),
 // so a queue replay is idempotent. A malformed payload projects nothing and
 // does not fail the ingest: the event is kept, the projection is empty.
-func (s *Store) projectMemoryUsageTx(ctx context.Context, tx dbtx, eventID int64, in EventInput, payload json.RawMessage, occurred int64) error {
+func projectMemoryUsageTx(ctx context.Context, tx dbtx, eventID int64, in EventInput, payload json.RawMessage, occurred int64) error {
 	var p memoryUsagePayload
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return nil
@@ -79,7 +103,7 @@ func (s *Store) projectMemoryUsageTx(ctx context.Context, tx dbtx, eventID int64
 	for _, id := range p.ServedIDs {
 		served[id] = struct{}{}
 	}
-	ignorePre, ignoreSuf := insertIgnore(s.engine)
+	ignorePre, ignoreSuf := insertIgnore(tx.eng)
 	seen := map[int64]struct{}{}
 	for _, v := range p.Verdicts {
 		if v.ID == nil || *v.ID <= 0 {
@@ -95,15 +119,11 @@ func (s *Store) projectMemoryUsageTx(ctx context.Context, tx dbtx, eventID int64
 			continue
 		}
 		seen[*v.ID] = struct{}{}
-		reason := strings.TrimSpace(v.Reason)
-		if len(reason) > 2000 {
-			reason = reason[:2000]
-		}
 		if _, err := tx.ExecContext(ctx, `INSERT `+ignorePre+`INTO observation_usage(
 			observation_id, event_id, session_id, project, verdict, reason, occurred_at_epoch)
 			SELECT ?, ?, ?, ?, ?, ?, ?
 			WHERE EXISTS (SELECT 1 FROM observations WHERE id = ?)`+ignoreSuf,
-			*v.ID, eventID, in.SessionID, in.Project, v.Verdict, nullString(reason), occurred, *v.ID); err != nil {
+			*v.ID, eventID, in.SessionID, in.Project, v.Verdict, nullString(usageReason(v.Reason)), occurred, *v.ID); err != nil {
 			return err
 		}
 	}

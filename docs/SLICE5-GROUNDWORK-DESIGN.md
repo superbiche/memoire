@@ -99,11 +99,19 @@ future migrations land as schema/ + schema-pg/ twins (D157).
   THE flip-builder — the cutover database is rebuilt by a fresh
   clean-slate copy inside the window (D159). Also carries everything
   replay structurally cannot reconstruct: curated observation states,
-  review log, triage suggestions, usage verdicts, derivation runs,
-  source links, credentials, audit, project identity.
-- REPLAY lane (events + raw observations + sessions): from raw/ custody
-  through NormalizeEnvelope-equivalent ingest — the ground-truth-proving
-  lane the handoff mandates; idempotent. Roles: standing-shadow
+  review log, triage suggestions, usage verdicts on derived
+  observations, derivation runs, source links, credentials, audit,
+  project identity.
+- REPLAY lane (events + raw observations + sessions + usage verdicts):
+  from raw/ custody through NormalizeEnvelope-equivalent ingest — the
+  ground-truth-proving lane the handoff mandates; idempotent. Usage
+  verdicts name observations by the live store's numeric ids. A copied
+  observation keeps its id, so a verdict replayed on top of a copy finds
+  it; a replayed observation gets a new id, so in a store rebuilt from
+  raw custody alone a verdict can miss its observation or land on
+  another one once the live store has derived or purged observations.
+  `diff -replay-lane` compares verdicts by natural key and FAILs on a
+  misplaced one. Roles: standing-shadow
   monitoring (delta iteration, seconds per pass) and the disaster path
   (rebuild from raw custody if the store is lost). NOT the flip
   mechanism: derived artifacts and mutable columns do not travel

@@ -248,8 +248,16 @@ func preloadSet(ctx context.Context, pg *sql.DB, query string) (map[string]struc
 // Replay drives raw/ custody through the hub-ingest semantics into the
 // shadow: ParseEnvelope for identity, IngestText for the search-visible
 // text, ON CONFLICT (idempotency_key) DO NOTHING for dedup, and the same
-// raw-observation projection Ingest writes. Idempotent by construction —
-// the standing-shadow delta iteration is just running it again.
+// raw-observation and usage projections Ingest writes. Idempotent by
+// construction — the standing-shadow delta iteration is just running it again.
+//
+// Usage verdicts name observations by the live store's numeric ids, and the
+// envelope holds nothing else to identify them. An observation Copy carried
+// keeps its live id. One that Replay wrote has an id of the shadow's own, equal
+// to the live one only while the live store has neither derived nor purged
+// observations; past that, a verdict on it finds no row or another
+// observation's. The replay-lane diff compares verdicts by natural key and
+// fails on a misplaced one.
 //
 // delta preloads the shadow's idempotency keys and skips files whose key
 // is already present, without any per-file DB round-trip. This is the
@@ -392,6 +400,12 @@ func Replay(ctx context.Context, pg *sql.DB, rawDir string, delta bool) (ReplayS
 		if err := recordProjectRootPG(ctx, tx, event.Project, payload, received); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("replay %s identity: %w", name, err)
+		}
+		if event.EventType == db.EventTypeMemoryUsage {
+			if err := db.ProjectMemoryUsage(ctx, tx, db.EnginePostgres, id, event, payload, occurred); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("replay %s usage: %w", name, err)
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return err
@@ -600,6 +614,10 @@ var replayChecks = []parityCheck{
 	{name: "sessions", sqliteQ: `SELECT session_id, project, client, started_at_epoch,
 		principal_id IS NULL, COALESCE(principal_id,''), meta_json IS NULL, COALESCE(meta_json,'')
 		FROM sessions`},
+	{name: "observation_usage (id-free)", sqliteQ: `SELECT e.idempotency_key, oe.idempotency_key, o.kind,
+		u.session_id, u.project, u.verdict, u.reason IS NULL, COALESCE(u.reason,''), u.occurred_at_epoch
+		FROM observation_usage u JOIN events e ON e.id = u.event_id
+		JOIN observations o ON o.id = u.observation_id JOIN events oe ON oe.id = o.event_id`},
 }
 
 // orphanProbes catch rows the replay-lane joins cannot see (finding 2):
@@ -617,6 +635,11 @@ var orphanProbes = []parityCheck{
 	// violation on both engines.
 	{name: "events without sessions", sqliteQ: `SELECT count(*) FROM events e
 		WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = e.session_id)`},
+	// The complement of the observation_usage replay check: verdicts on derived
+	// observations (they carry no event), or whose event or observation is gone.
+	{name: "usage verdicts outside the id-free check", sqliteQ: `SELECT count(*) FROM observation_usage u
+		WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.id = u.event_id)
+		   OR NOT EXISTS (SELECT 1 FROM observations o JOIN events oe ON oe.id = o.event_id WHERE o.id = u.observation_id)`},
 }
 
 // hashRows runs the projection and folds every row into an
@@ -856,7 +879,7 @@ func first(list []string) string {
 
 func laneName(replay bool) string {
 	if replay {
-		return "replay (events/raw surfaces only)"
+		return "replay (events/raw/usage surfaces only)"
 	}
 	return "copy (all tables)"
 }

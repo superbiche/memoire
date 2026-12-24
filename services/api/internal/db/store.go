@@ -2206,7 +2206,7 @@ func (s *Store) Ingest(ctx context.Context, in EventInput) (IngestResult, error)
 		return IngestResult{}, err
 	}
 	if in.EventType == EventTypeMemoryUsage {
-		if err := s.projectMemoryUsageTx(ctx, tx, id, in, payload, occurred); err != nil {
+		if err := projectMemoryUsageTx(ctx, tx, id, in, payload, occurred); err != nil {
 			return IngestResult{}, err
 		}
 	}
