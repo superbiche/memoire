@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """Assemble the single-file reading edition; never touches a Mémoire store."""
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def combine() -> None:
     chunks = [
         "# Mémoire — complete design reference\n\n"
         "**Edition 1.1 · 17 September 2026.** Generated from the modular reference. "
-        "Edit the owning modular chapters and run `python3 build_reference.py` to regenerate.\n\n"
+        "Edit the owning modular chapters and run `python3 -I build_reference.py` to regenerate.\n\n"
         "The separate [first-agent handoff](FIRST-AGENT-HANDOFF.md) limits the initial implementation. "
         "This document contains the full design, experiments, acceptance cases, templates and source basis.\n\n"
         "[Reference map](#reference-map) · [Meeting design](#chapter-06) · "

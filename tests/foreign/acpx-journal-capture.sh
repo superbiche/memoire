@@ -153,7 +153,7 @@ run() {
 
 # compare NAME EXPECT_JSON MODE QUIET SOURCE [PROJECT]
 compare() {
-  if python3 "$EXPECT" "$2" "$E/out.jsonl" "$3" "$4" "$5" "${6:-acpx-cap-test}" >"$E/cmp" 2>&1; then
+  if python3 -I "$EXPECT" "$2" "$E/out.jsonl" "$3" "$4" "$5" "${6:-acpx-cap-test}" >"$E/cmp" 2>&1; then
     check "$1"
   else
     fail "$1"; cat "$E/cmp" >&2; sed -n '1,5p' "$E/err" >&2
@@ -165,7 +165,7 @@ AGY=/home/u/.agents/bin/antigravity-acp.py
 
 if want basic; then
   mkenv basic
-  python3 "$FIX" basic "$E/sessions" agent="$CODEX" > "$E/x.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$CODEX" > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   [[ $RC == 0 ]] || fail "basic: rc=$RC"
   compare basic "$E/x.json" boundaries 0 live
@@ -173,7 +173,7 @@ fi
 
 if want full-agent; then
   mkenv full-agent
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed=fa > "$E/x.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed=fa > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   compare full-agent "$E/x.json" full 0 live
 fi
@@ -182,7 +182,7 @@ if want no-registry; then
   # The derivation fails SAFE: without the acpx registry even codex-acp gets
   # full journal capture (nothing is lost), and the adapter says why once.
   mkenv no-registry
-  python3 "$FIX" basic "$E/sessions" agent="$CODEX" seed=nr > "$E/x.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$CODEX" seed=nr > "$E/x.json"
   ACPX_REGISTRY_OVERRIDE="$WORK/absent-acpx.json" run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   compare no-registry "$E/x.json" full 0 live
   grep -q 'capture lanes unresolved' "$E/err" || fail "no-registry: no unresolved marker in stderr"
@@ -192,35 +192,35 @@ if want native-disabled; then
   # The native sweep that would capture the turns is OFF: boundaries-only
   # would lose the conversation, so the journal keeps full capture.
   mkenv native-disabled
-  python3 "$FIX" basic "$E/sessions" agent="$CODEX" seed=nd > "$E/x.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$CODEX" seed=nd > "$E/x.json"
   CODEX_FLAG_OVERRIDE=off run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   compare native-disabled "$E/x.json" full 0 live
 fi
 
 if want full-flag; then
   mkenv full-flag
-  python3 "$FIX" basic "$E/sessions" agent="$CODEX" seed=ff > "$E/x.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$CODEX" seed=ff > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --full --since "100 years ago"
   compare full-flag "$E/x.json" full 0 live
 fi
 
 if want noids; then
   mkenv noids
-  python3 "$FIX" noids "$E/sessions" agent="$AGY" > "$E/x.json"
+  python3 -I "$FIX" noids "$E/sessions" agent="$AGY" > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   compare noids "$E/x.json" full 0 live
 fi
 
 if want reconnect || want thoughts; then
   mkenv reconnect
-  python3 "$FIX" reconnect "$E/sessions" agent="$AGY" > "$E/x.json"
+  python3 -I "$FIX" reconnect "$E/sessions" agent="$AGY" > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   compare "reconnect+thoughts" "$E/x.json" full 0 live
 fi
 
 if want incomplete; then
   mkenv incomplete
-  python3 "$FIX" incomplete "$E/sessions" agent="$AGY" > "$E/x.json"
+  python3 -I "$FIX" incomplete "$E/sessions" agent="$AGY" > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago" --quiet-for 3600
   compare "incomplete (fresh)" "$E/x.json" full 0 live
   touch -d '2 hours ago' "$E/sessions"/*
@@ -232,33 +232,33 @@ fi
 
 if want cancelled; then
   mkenv cancelled
-  python3 "$FIX" cancelled "$E/sessions" agent="$CODEX" > "$E/x.json"
+  python3 -I "$FIX" cancelled "$E/sessions" agent="$CODEX" > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   compare cancelled "$E/x.json" boundaries 0 live
 fi
 
 if want long; then
   mkenv long
-  python3 "$FIX" long "$E/sessions" agent="$AGY" > "$E/x.json"
+  python3 -I "$FIX" long "$E/sessions" agent="$AGY" > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   compare long "$E/x.json" full 0 live
 fi
 
 if want segmented; then
   mkenv segmented
-  python3 "$FIX" segmented "$E/archive" agent="$AGY" layout=archive > "$E/x.json"
+  python3 -I "$FIX" segmented "$E/archive" agent="$AGY" layout=archive > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --archive-dir "$E/archive" --dry-run --since "100 years ago"
   compare "segmented (archive)" "$E/x.json" full 0 archive
   mkenv segmented-live
-  python3 "$FIX" segmented "$E/sessions" agent="$AGY" seed=sl > "$E/x.json"
+  python3 -I "$FIX" segmented "$E/sessions" agent="$AGY" seed=sl > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   compare "segmented (live)" "$E/x.json" full 0 live
 fi
 
 if want live-wins; then
   mkenv live-wins
-  python3 "$FIX" basic "$E/sessions" agent="$CODEX" seed=lw > "$E/x.json"
-  python3 "$FIX" basic "$E/archive" agent="$CODEX" seed=lw layout=archive > /dev/null
+  python3 -I "$FIX" basic "$E/sessions" agent="$CODEX" seed=lw > "$E/x.json"
+  python3 -I "$FIX" basic "$E/archive" agent="$CODEX" seed=lw layout=archive > /dev/null
   run --scan --sessions-dir "$E/sessions" --archive-dir "$E/archive" --dry-run --since "100 years ago"
   compare live-wins "$E/x.json" boundaries 0 live
 fi
@@ -270,9 +270,9 @@ if want source-isolation; then
   # segment stops before the last turn's result, so mixing the copies would
   # duplicate chunks (corrupt final text) and event ids.
   mkenv source-isolation
-  python3 "$FIX" segmented "$E/sessions" agent="$AGY" seed=si > "$E/x.json"
-  python3 "$FIX" segmented "$E/archive" agent="$AGY" seed=si layout=archive > /dev/null
-  python3 "$FIX" basic "$E/archive" agent="$AGY" seed=si-neighbour layout=archive > "$E/n.json"
+  python3 -I "$FIX" segmented "$E/sessions" agent="$AGY" seed=si > "$E/x.json"
+  python3 -I "$FIX" segmented "$E/archive" agent="$AGY" seed=si layout=archive > /dev/null
+  python3 -I "$FIX" basic "$E/archive" agent="$AGY" seed=si-neighbour layout=archive > "$E/n.json"
   r="$(jq -r .record_id "$E/x.json")"
   head -n -4 "$E/archive/$r.stream.ndjson" > "$E/stale" && cat "$E/stale" > "$E/archive/$r.stream.ndjson"
   run --scan --sessions-dir "$E/sessions" --archive-dir "$E/archive" --dry-run --since "100 years ago"
@@ -280,15 +280,15 @@ if want source-isolation; then
   compare "source-isolation: archive-only neighbour read" "$E/n.json" full 0 archive
   # Same with the archive listed first and a second archive holding another copy.
   mkdir -p "$E/archive2"
-  python3 "$FIX" segmented "$E/archive2" agent="$AGY" seed=si layout=archive > /dev/null
+  python3 -I "$FIX" segmented "$E/archive2" agent="$AGY" seed=si layout=archive > /dev/null
   run --scan --archive-dir "$E/archive2" --archive-dir "$E/archive" --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   compare "source-isolation: two archives, live wins" "$E/x.json" full 0 live
 fi
 
 if want rpconly; then
   mkenv rpconly
-  python3 "$FIX" rpconly "$E/sessions" agent="$CODEX" > "$E/r.json"
-  python3 "$FIX" basic "$E/sessions" agent="$CODEX" seed=rc > "$E/x.json"
+  python3 -I "$FIX" rpconly "$E/sessions" agent="$CODEX" > "$E/r.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$CODEX" seed=rc > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   s="$(jq -r .session_id "$E/r.json")"
   if [[ $RC == 0 ]] && ! grep -q "$s" "$E/out.jsonl"; then check "rpconly: nothing emitted"; else fail "rpconly: rc=$RC or events emitted"; fi
@@ -326,9 +326,9 @@ exclude_case() {
   ln -s "$X/private-proj/sub" "$X/link-into-private"
   ln -s "$X/private-proj" "$X/link-to-root"
   printf '# comment\n\n%s\n' "${line//@X@/$X}" > "$E/cfg/memoire/acpx-exclude"
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed="ex1-$name" cwd="$X/private-proj" > "$E/x1.json"
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed="ex2-$name" cwd="$X/link-into-private" > "$E/x2.json"
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed="ex3-$name" cwd="$X/private-proj-other" > "$E/x3.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed="ex1-$name" cwd="$X/private-proj" > "$E/x1.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed="ex2-$name" cwd="$X/link-into-private" > "$E/x2.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed="ex3-$name" cwd="$X/private-proj-other" > "$E/x3.json"
   local x r st
   for x in x1 x2; do
     r="$(jq -r .record_id "$E/$x.json")"
@@ -361,7 +361,7 @@ fi
 no_exclusion_case() {
   local name="$1"
   mkenv "no-exclude-file-$name"
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed="nx-$name" > /dev/null
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed="nx-$name" > /dev/null
   if [[ "$name" == missing ]]; then
     rm -f "$E/cfg/memoire/acpx-exclude"
   else
@@ -394,8 +394,8 @@ if want capture-off; then
   mkenv capture-off
   mkdir -p "$WORK/off-proj"
   printf 'project: off-proj\ncapture: false\n' > "$WORK/off-proj/.memoire"
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed=co cwd="$WORK/off-proj" > "$E/o.json"
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed=con > "$E/x.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed=co cwd="$WORK/off-proj" > "$E/o.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed=con > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   s="$(jq -r .session_id "$E/o.json")"
   if [[ $RC == 0 ]] && ! grep -q "$s" "$E/out.jsonl"; then check "capture-off: nothing emitted"; else fail "capture-off: rc=$RC or events emitted"; fi
@@ -404,8 +404,8 @@ fi
 
 if want idempotent; then
   mkenv idempotent
-  python3 "$FIX" segmented "$E/sessions" agent="$AGY" seed=id > /dev/null
-  python3 "$FIX" long "$E/sessions" agent="$CODEX" seed=id2 > /dev/null
+  python3 -I "$FIX" segmented "$E/sessions" agent="$AGY" seed=id > /dev/null
+  python3 -I "$FIX" long "$E/sessions" agent="$CODEX" seed=id2 > /dev/null
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   cp "$E/out.jsonl" "$E/first.jsonl"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
@@ -414,7 +414,7 @@ fi
 
 if want queue; then
   mkenv queue
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed=q > "$E/x.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed=q > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --dry-run --since "100 years ago"
   cp "$E/out.jsonl" "$E/dry.jsonl"
   run --scan --sessions-dir "$E/sessions" --since "100 years ago"
@@ -435,14 +435,14 @@ if want quiet-cursor; then
   # a later run over the UNCHANGED files must still queue its prompt and
   # messages (the state file must not mark deferred output as captured).
   mkenv quiet-cursor
-  python3 "$FIX" incomplete "$E/sessions" agent="$AGY" seed=qc > "$E/x.json"
+  python3 -I "$FIX" incomplete "$E/sessions" agent="$AGY" seed=qc > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --since "100 years ago" --quiet-for 3
   first="$(cat "$E/q"/batch-*.jsonl 2>/dev/null | wc -l)"
   sleep 4
   run --scan --sessions-dir "$E/sessions" --since "100 years ago" --quiet-for 3
   # Re-queuing the completed turn is allowed (ids are idempotent and the hub
   # keeps the first write): compare the first occurrence of each id.
-  cat "$E/q"/batch-*.jsonl 2>/dev/null | python3 -c '
+  cat "$E/q"/batch-*.jsonl 2>/dev/null | python3 -I -c '
 import json, sys
 seen = set()
 for l in sys.stdin:
@@ -460,7 +460,7 @@ if want state-failure; then
   # Review r2 F7: a cursor that cannot be persisted after a successful queue
   # write is a failed run (non-zero exit, logged), never a silent success.
   mkenv state-failure
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed=sf > /dev/null
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed=sf > /dev/null
   mkdir -p "$E/mh/cursors"; chmod 500 "$E/mh/cursors"
   if [[ -w "$E/mh/cursors" ]]; then
     echo "skip: state-failure needs a non-root user"
@@ -479,7 +479,7 @@ if want mode-cursor; then
   # before this change) matches nothing.
   mkenv mode-cursor
   nbatch() { find "$E/q" -maxdepth 1 -name 'batch-*.jsonl' | wc -l; }
-  python3 "$FIX" basic "$E/sessions" agent="$CODEX" seed=mc > "$E/x.json"
+  python3 -I "$FIX" basic "$E/sessions" agent="$CODEX" seed=mc > "$E/x.json"
   run --scan --sessions-dir "$E/sessions" --since "100 years ago"
   r1=$RC; n1="$(nbatch)"
   m1="$(jq -r '[.[].mode] | unique | join(",")' "$E/mh/cursors/acpx-capture.json" 2>/dev/null)"
@@ -526,8 +526,8 @@ if want mode-migration; then
   # persistence: the run exits 0, the cursor is written, and the next unchanged
   # run queues nothing.
   mkenv mode-migration
-  python3 "$FIX" basic "$E/sessions" agent="$CODEX" seed=mm1 > /dev/null
-  python3 "$FIX" basic "$E/sessions" agent="$AGY" seed=mm2 > /dev/null
+  python3 -I "$FIX" basic "$E/sessions" agent="$CODEX" seed=mm1 > /dev/null
+  python3 -I "$FIX" basic "$E/sessions" agent="$AGY" seed=mm2 > /dev/null
   run --scan --sessions-dir "$E/sessions" --since "100 years ago"
   jq 'map_values(del(.mode))' "$E/mh/cursors/acpx-capture.json" > "$E/legacy.json" \
     && cp "$E/legacy.json" "$E/mh/cursors/acpx-capture.json"

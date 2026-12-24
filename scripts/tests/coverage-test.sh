@@ -92,11 +92,11 @@ run() { # VAR=value assignments and --flags, in any order
     MEMOIRE_SYSTEMCTL="$WORK/bin/systemctl" SYSTEMCTL_ACTIVE="$ALL_TIMERS" MEMOIRE_QUEUE_BIN="$WORK/bin/memoire-queue" \
     SYSTEMCTL_EXEC_memoire_capture_tick_service="$EXEC_TICK" SYSTEMCTL_EXEC_memoire_capture_codex_tick_service="$EXEC_CODEX" \
     SYSTEMCTL_EXEC_memoire_capture_acpx_tick_service="$EXEC_ACPX" "${assigns[@]}" \
-    python3 "$COVERAGE" --print "${flags[@]}" >"$WORK/stdout" 2>"$WORK/stderr"
+    python3 -I "$COVERAGE" --print "${flags[@]}" >"$WORK/stdout" 2>"$WORK/stderr"
   RC=$?
 }
 cell() { # harness route field
-  python3 -c "import json,sys; d=json.load(open('$WORK/out/memoire.json'))['surfaces']['memoire.capture']; print(d['$1']['$2']['$3'])"
+  python3 -I -c "import json,sys; d=json.load(open('$WORK/out/memoire.json'))['surfaces']['memoire.capture']; print(d['$1']['$2']['$3'])"
 }
 
 # wired
@@ -110,7 +110,7 @@ run
 [[ "$(cell antigravity native disposition)" == n/a ]] || fail "none: antigravity native should be n/a (not applicable)"
 [[ "$(cell antigravity acpx:antigravity disposition)" == wired ]] || fail "acpx: antigravity journal route $(cell antigravity acpx:antigravity detail)"
 [[ "$(cell readerless acpx:readerless disposition)" == wired ]] || fail "acpx: readerless journal route $(cell readerless acpx:readerless detail)"
-python3 - "$WORK/out/memoire.json" "$WORK/harnesses.json" <<'PY' || fail "file: shape"
+python3 -I - "$WORK/out/memoire.json" "$WORK/harnesses.json" <<'PY' || fail "file: shape"
 import hashlib, json, sys
 d = json.load(open(sys.argv[1]))
 assert d["schema"] == "liaison-coverage/1", d["schema"]
@@ -137,7 +137,7 @@ run SYSTEMCTL_ACTIVE="memoire-capture-tick.timer memoire-capture-acpx-tick.timer
 ok "timer-dead"
 
 # hook missing on one event
-python3 - "$WORK/home/.claude/settings.json" <<'PY'
+python3 -I - "$WORK/home/.claude/settings.json" <<'PY'
 import json, sys
 p = sys.argv[1]; d = json.load(open(p)); d["hooks"].pop("PostToolUse"); json.dump(d, open(p, "w"))
 PY

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 """TEST-ONLY OpenAI-compatible endpoint for the derive-bench test.

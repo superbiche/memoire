@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Michel Tomas
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec python3 - "$SCRIPT_DIR" <<'PYTHON'
+exec python3 -I - "$SCRIPT_DIR" <<'PYTHON'
 import fcntl
 import os
 from pathlib import Path

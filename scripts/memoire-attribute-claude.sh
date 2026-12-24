@@ -160,7 +160,7 @@ if [[ -n "${MEMOIRE_ATTRIB_MODE:-}" ]]; then
   log "MEMOIRE_ATTRIB_MODE=${MEMOIRE_ATTRIB_MODE} has no effect: every attribution runs in the background (only off is read)"
 fi
 log "unit $UNIT starting cap=${CAP}s session=$session_id"
-bounded "$LAUNCH_DEADLINE" "${run[@]}" -- "$PY_BIN" "$WORKER" "$payload_file" >> "$LOG_FILE" 2>&1 </dev/null
+bounded "$LAUNCH_DEADLINE" "${run[@]}" -- "$PY_BIN" -I "$WORKER" "$payload_file" >> "$LOG_FILE" 2>&1 </dev/null
 rc=$?
 if [[ "$rc" == 124 || "$rc" == 137 ]]; then
   # The payload stays: a unit that did start owns it. Otherwise a later run sweeps it.

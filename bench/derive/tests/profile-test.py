@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 """Python side of the derive-profile formula parity gate.
@@ -11,14 +11,14 @@ production never sends, so it goes loud in `make test` and in the bench suite,
 whichever side moved.
 
 Run standalone or via tests/derive-bench-test.sh:
-  python3 bench/derive/tests/profile-test.py
+  python3 -I bench/derive/tests/profile-test.py
 """
 
 import json
 import os
 import sys
 
-TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+TESTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.dirname(TESTS_DIR))
 
 import benchlib  # noqa: E402

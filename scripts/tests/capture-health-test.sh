@@ -468,7 +468,7 @@ t_desktop() {
 
   d="$(mkenv dk3)"; mkq "$d" 1 700
   if command -v python3 >/dev/null; then
-    python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$d/xdg/bus"
+    python3 -I -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$d/xdg/bus"
     run "$d" XDG_RUNTIME_DIR="$d/xdg"
     grep -q "^BUS=unix:path=$d/xdg/bus\$" "$d/notify.log" && check "desktop: a bus socket under XDG_RUNTIME_DIR is found and passed to notify-send" || fail "desktop: XDG bus: $(cat "$d/notify.log" 2>&1) $(cat "$d/err")"
   fi

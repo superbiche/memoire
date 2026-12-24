@@ -63,4 +63,4 @@ sig = "1a11c275e1f3a47e"
 [[bindings]]
 doc = "docs/RUNBOOK.md"
 target = "scripts/memoire-capture-acpx-tick.sh"
-sig = "de62d8efc45fad16"
+sig = "14aec1e65d143ddd"

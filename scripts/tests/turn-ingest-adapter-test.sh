@@ -636,7 +636,7 @@ qf() {
 # long_text <total-chars> <out-prefix>: writes <out-prefix>.full/.first/.rest
 # (UTF-8, no trailing newline). Multi-byte characters straddle the 6000 boundary.
 long_text() {
-  python3 - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" <<'PY'
 import sys
 n = int(sys.argv[1]); pre = sys.argv[2]
 unit = "abcdéèà日本語🙂xyz"
@@ -695,10 +695,10 @@ for call in data.split(b"\nCALL\0"):
                 out.append(a.decode("utf-8", "replace"))
         print("|".join(out)); break
 PY
-qskel() { python3 "$WORK/qskel.py" "$QLOG" "$1"; }
+qskel() { python3 -I "$WORK/qskel.py" "$QLOG" "$1"; }
 # Convergence fixtures, one JSON line per case (session C1, cwd $LCWD).
 build_conv_fixtures() { # out-dir cwd   → <dir>/CV.jsonl and <dir>/<case>.full
-  python3 - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" <<'PY'
 import sys, json
 d, cwd = sys.argv[1], sys.argv[2]
 cases = [
@@ -787,12 +787,12 @@ assert first + rest == expect, "first + rest != source (%d + %d vs %d bytes)" % 
 assert rest == full[k:].encode("utf-8"), "continuation is not source[offset:]"
 PY
 for c in nl2 nl1 nlmany mb emoji mixed trail nul; do
-  qget() { python3 "$WORK/qget.py" "$QLOG" "$1" "$2" "$3"; }
+  qget() { python3 -I "$WORK/qget.py" "$QLOG" "$1" "$2" "$3"; }
   qget "cc-turn:C1:$c" -text "$WORK/cv.$c.first"
   tfn="$(qf "cc-turn:C1:$c:rest" -text-file)" || true
   off="$(qf "cc-turn:C1:$c:rest" -payload-json | jq -r .text_offset)" || true
   [[ -n "$tfn" ]] || fail "$c: a continuation is expected"
-  python3 "$WORK/f4check.py" "$CV/$c.full" "$WORK/cv.$c.first" "$WORK/tf/$(basename "$tfn")" "$off" "$c" \
+  python3 -I "$WORK/f4check.py" "$CV/$c.full" "$WORK/cv.$c.first" "$WORK/tf/$(basename "$tfn")" "$off" "$c" \
     || fail "$c: first + continuation must equal the source text (text_offset $off)"
 done
 # a boundary newline pair moves the offset below 6000: the stripped newlines open the continuation
@@ -834,7 +834,7 @@ same_file "$WORK/tf/$(basename "$(qf cc-compact:L2:c1:rest -text-file)")" "$LD/c
 [[ "$(qf cc-compact:L2:c1:rest -project)" == "$(qf cc-compact:L2:c1 -project)" ]] || fail "compaction continuation project"
 
 # --- a 300,000-byte text is queued without an argv failure -------------------
-python3 - "$LD/big" <<'PY'
+python3 -I - "$LD/big" <<'PY'
 import sys
 t = ("日本語é🙂abc" * 40000)[:300000]   # 300000 characters, well over 400 KB of UTF-8
 open(sys.argv[1] + ".full", "w", encoding="utf-8", newline="").write(t)

@@ -231,7 +231,7 @@ write_transcript "$SID1B"
 payload "$SID1B" false > "$HOME_DIR/direct-payload.json"
 env MEMOIRE_HOME="$HOME_DIR" MEMOIRE_PROJECT=memoire-attrib-smoke MEMOIRE_CLAUDE_BIN="$HOME_DIR/fakebin/claude" \
   ANTHROPIC_API_KEY=smoke-dummy-must-be-stripped ANTHROPIC_AUTH_TOKEN=smoke-dummy-must-be-stripped CLAUDECODE=1 \
-  python3 "$ROOT/scripts/memoire-attribute-claude.py" "$HOME_DIR/direct-payload.json" >> "$LOG" 2>&1 || fail "the worker run by hand failed"
+  python3 -I "$ROOT/scripts/memoire-attribute-claude.py" "$HOME_DIR/direct-payload.json" >> "$LOG" 2>&1 || fail "the worker run by hand failed"
 [[ "$(calls)" == 2 ]] || fail "the worker run by hand did not fork"
 grep -q '^MEMOIRE_ATTRIB_FORK=1$' "$HOME_DIR/fake-env" || fail "MEMOIRE_ATTRIB_FORK not set by the worker"
 grep -qE '^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDECODE)=' "$HOME_DIR/fake-env" && fail "the worker let a token or the harness marker through"
