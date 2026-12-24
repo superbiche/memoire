@@ -23,6 +23,7 @@ In another terminal:
 ```bash
 cd <repo-root>
 MEMOIRE_HOME=./tmp/qwen-smoke-home \
+MEMOIRE_BASE_URL=http://127.0.0.1:37778 \
 MEMOIRE_FOREIGN_NEEDLE_PREFIX=qwen-foreign-read \
 ./tests/foreign/seed-read-smoke.sh
 ```

@@ -477,14 +477,32 @@ transcript passes the queue-write redaction gate when the readers capture it.
 ## Base-URL resolution (one knob)
 
 **`MEMOIRE_BASE_URL` is the ratified single knob of the read path** (D165,
-`R10-DESIGN.md` §3.2), shipped across the inject hooks, the MCP service, and the
-notify tooling. Resolution there is `MEMOIRE_BASE_URL`, then
-`http://$MEMOIRE_ADDR`, then `http://127.0.0.1:37778`.
+`R10-DESIGN.md` §3.2), for the inject hooks, the MCP service, the notify tooling,
+and the operator scripts `check-health.sh`, `smoke.sh` and `quadlet.sh`.
+Resolution is `MEMOIRE_BASE_URL`, then `http://$MEMOIRE_ADDR`, then
+`http://127.0.0.1:37778`. The value carries no `/v1` suffix.
 
-The knob is not yet universal, and this contract does not pretend it is. The
-remaining consumers that do not yet honor the knob are tracked in Fibery #3109
-(originally `gap:base-url-unification`) and are deliberately not duplicated here
-— a consumer outside the rule is a gap to close, never a second convention.
+Those three scripts, and `tests/foreign/seed-read-smoke.sh`, also accept the
+older `MEMOIRE_BASE`, which does carry the `/v1` suffix. It counts only when
+`MEMOIRE_BASE_URL` is unset or empty, and then goes before `MEMOIRE_ADDR`. No
+other consumer reads it, and a new one must not. `smoke.sh` and
+`seed-read-smoke.sh` also write a test event to the server they resolve: on a
+hub client, where `MEMOIRE_BASE_URL` names the hub, point it at the server under
+test first.
+
+Four settings look like a second knob and are not one, because none of them
+says where a reader finds the API:
+
+| Setting | What it is |
+|---|---|
+| `MEMOIRE_ADDR` | The address the server binds; for a reader it is only the second step above. `memoire-bootstrap.sh` (which starts that server) and the lapse call of `memoire-derive-sweep.sh` (an admin write, run on the host of the server) use it alone. |
+| `MEMOIRE_FORWARD_URL` | Where the forwarder ships captured events: the write path. |
+| `MEMOIRE_DEV_PROXY` | Where the Vite dev server of `services/ui` sends `/v1` requests (`vite.config.ts`, default `http://127.0.0.1:37778`). It exists only under `npm run dev`; the built UI calls the server that served it. It is separate on purpose: a hub client's `MEMOIRE_BASE_URL` must not aim a UI under development at the hub. |
+| `MEMOIRE_BASE` in liaison | The evidence echo of liaison picks its write transport by it (`LIAISON-EVIDENCE-CONTRACT.md`). That contract is liaison's side, not a reader of this repository. |
+
+`memoire-capture-health.sh` reads `MEMOIRE_BASE_URL` but has no default for it:
+unset, it skips its two hub checks. A consumer outside these rules is a gap to
+close, never a second convention.
 
 **There is no config-file fallback, deliberately.** Env or default; a third
 source would let a consumer be pointed somewhere the operator cannot see from

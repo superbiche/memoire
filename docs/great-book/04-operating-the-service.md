@@ -60,7 +60,7 @@ scratch directory:
 
 ```bash
 MEMOIRE_HOME=./tmp/memoire-home MEMOIRE_DB=./tmp/memoire-home/memoire.db make dev
-MEMOIRE_HOME=./tmp/memoire-home ./scripts/smoke.sh
+MEMOIRE_HOME=./tmp/memoire-home MEMOIRE_BASE_URL=http://127.0.0.1:37778 ./scripts/smoke.sh
 ```
 
 For supervision, a rootless Podman Quadlet user unit is the supported path for an

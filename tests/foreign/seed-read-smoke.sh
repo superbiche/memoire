@@ -4,7 +4,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BASE="${MEMOIRE_BASE:-http://127.0.0.1:37778/v1}"
+# MEMOIRE_BASE_URL is the one knob of the read path, without the /v1 suffix
+# (docs/INJECTION-AND-SEARCH.md, "Base-URL resolution"). MEMOIRE_BASE, the older
+# name with the suffix, counts only when MEMOIRE_BASE_URL is unset or empty.
+BASE="${MEMOIRE_BASE_URL:+${MEMOIRE_BASE_URL%/}/v1}"
+BASE="${BASE:-${MEMOIRE_BASE:-http://${MEMOIRE_ADDR:-127.0.0.1:37778}/v1}}"
 HOME_DIR="${MEMOIRE_HOME:-$ROOT/tmp/foreign-smoke-home}"
 TOKEN_FILE="${MEMOIRE_TOKEN_FILE:-$HOME_DIR/token}"
 PROJECT="${MEMOIRE_FOREIGN_PROJECT:-memoire-foreign-smoke}"

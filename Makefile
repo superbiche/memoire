@@ -45,6 +45,7 @@ test-core: $(UI_DIST)/index.html
 	bash scripts/tests/mcp-tokenless-stdio-test.sh
 	bash scripts/tests/resolve-project-test.sh
 	bash scripts/tests/check-health-test.sh
+	bash scripts/tests/base-url-test.sh
 	bash scripts/tests/capture-project-wiring-test.sh
 	bash scripts/tests/turn-ingest-adapter-test.sh
 	bash scripts/tests/require-ran.sh bash scripts/tests/claude-prompt-identity-test.sh

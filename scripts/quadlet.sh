@@ -9,7 +9,11 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/containers/systemd"
 UNIT_DST="$UNIT_DIR/memoire.container"
 SERVICE="memoire.service"
 IMAGE="localhost/memoire:latest"
-BASE="${MEMOIRE_BASE:-http://127.0.0.1:37778/v1}"
+# MEMOIRE_BASE_URL is the one knob of the read path, without the /v1 suffix
+# (docs/INJECTION-AND-SEARCH.md, "Base-URL resolution"). MEMOIRE_BASE, the older
+# name with the suffix, counts only when MEMOIRE_BASE_URL is unset or empty.
+BASE="${MEMOIRE_BASE_URL:+${MEMOIRE_BASE_URL%/}/v1}"
+BASE="${BASE:-${MEMOIRE_BASE:-http://${MEMOIRE_ADDR:-127.0.0.1:37778}/v1}}"
 
 usage() {
   cat <<'USAGE' >&2

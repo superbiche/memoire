@@ -191,7 +191,7 @@ that matter if you deviate:
 |---|---|---|
 | `MEMOIRE_HOME` | `~/.memoire` | store root: database, queue, raw custody, token, logs |
 | `MEMOIRE_ADDR` | `127.0.0.1:37778` | API bind address |
-| `MEMOIRE_BASE_URL` | `http://$MEMOIRE_ADDR` | API base URL for the hooks, MCP server and tools (`scripts/smoke.sh` reads `MEMOIRE_BASE` instead, with the `/v1` suffix) |
+| `MEMOIRE_BASE_URL` | `http://$MEMOIRE_ADDR` | API base URL for the hooks, MCP server and tools, without the `/v1` suffix |
 | `MEMOIRE_DB` | `$MEMOIRE_HOME/memoire.db` | SQLite path (a `postgres://` DSN switches engines; honored by the API, refused by the bootstrap) |
 | `MEMOIRE_REDACT` | `1` (on) | defense-at-source secret redaction; `0` disables |
 | `MEMOIRE_CAPTURE` | on | `off` is the session-level capture kill switch |
