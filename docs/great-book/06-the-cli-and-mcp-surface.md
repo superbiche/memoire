@@ -167,7 +167,9 @@ produces the data they serve.
 - `GET /v1/embeddings/missing`, `PUT /v1/embeddings`, `GET /v1/embeddings/freshness`
   (`admin`) — the embedding worker's seam.
 - `GET /v1/credentials` and `POST /v1/credentials/{id}/revoke` (`admin`) —
-  credential inventory and revocation. These are live, not retired.
+  credential inventory and revocation. These are live, not retired. The inventory
+  leaves revoked rows out and counts them in `revoked_hidden`;
+  `include_revoked=1` returns them.
 
 `GET /ui/` serves the embedded review single-page app. The shell itself is
 auth-exempt because it is static; every `/v1` call the app makes carries the

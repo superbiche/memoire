@@ -220,13 +220,27 @@ func (h Handler) Stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
+// ListCredentials lists the live credentials. A revoked one is only counted
+// (revoked_hidden), unless ?include_revoked=1 (or true) asks for it: its row
+// then carries revoked_at_epoch, which a live row does not have.
 func (h Handler) ListCredentials(w http.ResponseWriter, r *http.Request) {
 	creds, err := h.store.ListCredentials(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"credentials": creds, "total": len(creds)})
+	hidden := 0
+	if v := r.URL.Query().Get("include_revoked"); v != "1" && v != "true" {
+		live := make([]db.Credential, 0, len(creds))
+		for _, c := range creds {
+			if c.RevokedAtEpoch == 0 {
+				live = append(live, c)
+			}
+		}
+		hidden = len(creds) - len(live)
+		creds = live
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"credentials": creds, "total": len(creds), "revoked_hidden": hidden})
 }
 
 func (h Handler) ListDerivationRuns(w http.ResponseWriter, r *http.Request) {

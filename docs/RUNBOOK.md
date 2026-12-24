@@ -1047,6 +1047,11 @@ TOKEN="$(cat ~/.memoire/token)"
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:37778/v1/credentials
 ```
 
+The list holds the credentials that can still authenticate. Revoked rows stay in
+the database for audit; the answer counts them in `revoked_hidden`, and
+`GET /v1/credentials?include_revoked=1` returns them, each with its
+`revoked_at_epoch`.
+
 Revoke a non-current credential:
 
 ```bash
