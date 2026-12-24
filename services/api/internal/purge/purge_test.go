@@ -330,6 +330,19 @@ func TestApplyProjectPurge(t *testing.T) {
 
 func TestEventIDSelector(t *testing.T) {
 	fx := newFixture(t)
+	// A usage row owned by event 1 alone: its observation (12) and its project
+	// both survive, so only the event_id delete can remove it.
+	conn, err := sql.Open("sqlite3", fx.opts.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO observation_usage(observation_id, event_id, session_id, project, verdict, reason, occurred_at_epoch)
+		 VALUES (12, 1, 's2', 'keep', 'used', 'event-owned reason', 100)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
 	fx.opts.Selector = Selector{EventIDs: []int64{1}}
 	fx.opts.Apply = true
 	fx.opts.NoQuarantine = true
@@ -343,10 +356,17 @@ func TestEventIDSelector(t *testing.T) {
 		t.Fatalf("deleted events=%d obs=%d, want 1/2", report.EventsDeleted, report.ObservationsDeleted)
 	}
 	// Children cascade on the event selector too (slice E, PG parity with
-	// TestPGEventIDSelector): obs 11's usage row and triage suggestion go;
-	// obs 12's children and the usage row keyed on surviving event 2 stay.
-	if report.UsageRowsDeleted != 1 || report.TriageSuggestionsDeleted != 1 {
-		t.Fatalf("usage=%d triage=%d, want 1/1", report.UsageRowsDeleted, report.TriageSuggestionsDeleted)
+	// TestPGEventIDSelector): obs 11's usage row and triage suggestion go,
+	// and so does the usage row event 1 owns on surviving obs 12; obs 12's
+	// other children, keyed on surviving events 2 and 3, stay.
+	if report.UsageRowsDeleted != 2 || report.TriageSuggestionsDeleted != 1 {
+		t.Fatalf("usage=%d triage=%d, want 2/1", report.UsageRowsDeleted, report.TriageSuggestionsDeleted)
+	}
+	if got := countRows(t, fx.opts.DBPath, `SELECT count(*) FROM observation_usage WHERE event_id = 1`); got != 0 {
+		t.Fatalf("usage rows owned by purged event 1=%d, want 0", got)
+	}
+	if got := countRows(t, fx.opts.DBPath, `SELECT count(*) FROM observation_usage WHERE observation_id = 12 AND event_id IN (2, 3)`); got != 2 {
+		t.Fatalf("obs 12 usage rows on events 2 and 3=%d, want 2", got)
 	}
 	if got := countRows(t, fx.opts.DBPath, `SELECT count(*) FROM observation_usage`); got != 2 {
 		t.Fatalf("surviving usage rows=%d, want 2 (obs 12 × events 2 and 3)", got)
@@ -801,56 +821,109 @@ func TestProjectRowProbeProvesCommitAndRollback(t *testing.T) {
 // population the old SQLite purge left behind) is probed, purged, tombstoned
 // and bumps the custody generation; the re-apply is convergent. Before the
 // fix the SQLite probe ignored usage rows, so the intent recorded no probes
-// and a lost committed-intent flip became unprovable.
+// and a lost committed-intent flip became unprovable. The journaled count
+// comes from the probe query itself: a hand-written count would keep this
+// test green with a probe that never looks at observation_usage.
 func TestUsageOnlyResiduePurgeAdvancesGeneration(t *testing.T) {
+	ctx := context.Background()
 	fx := newFixture(t)
-	conn, err := sql.Open("sqlite3", fx.opts.DBPath)
+	db, err := openDB(fx.opts.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO observation_usage(observation_id, event_id, session_id, project, verdict, reason, occurred_at_epoch)
+	if _, err := db.Exec(`INSERT INTO observation_usage(observation_id, event_id, session_id, project, verdict, reason, occurred_at_epoch)
 		 VALUES (10, 2, 'so', 'orphaned', 'used', 'orphaned reason quoting a purged secret', 100)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	fx.opts.Selector = Selector{Project: "orphaned"}
-	fx.opts.Apply = true
-	fx.opts.NoQuarantine = true
-	report, err := Run(context.Background(), fx.opts)
+	probed, err := projectScopedRowCount(ctx, db, "orphaned")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.UsageRowsDeleted != 1 || report.Generation != 1 {
-		t.Fatalf("usage-only residue: usage=%d gen=%d, want 1/1", report.UsageRowsDeleted, report.Generation)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if probed != 1 {
+		t.Fatalf("probe count with one usage row=%d, want 1", probed)
+	}
+	usageRows := func() int {
+		return countRows(t, fx.opts.DBPath, `SELECT count(*) FROM observation_usage WHERE project = 'orphaned'`)
+	}
+	tombstones := func() int {
+		return countRows(t, fx.opts.DBPath, `SELECT count(*) FROM audit_log WHERE action = 'purge.apply'`)
+	}
+	// The journal a usage-only apply leaves when it dies around its commit.
+	journal := intentJournal{
+		Phase:            phasePreCommit,
+		Selector:         "project",
+		ProbeProject:     "orphaned",
+		ProbeProjectRows: probed,
+	}
+
+	// Row still there: the transaction rolled back.
+	if err := writeIntent(fx.opts.IntentPath, journal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResumeIntent(ctx, fx.opts); err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("surviving usage row must read as rollback, got: %v", err)
+	}
+	if got := usageRows(); got != 1 {
+		t.Fatalf("rolled-back resume left %d usage rows, want 1", got)
+	}
+	if _, err := os.Stat(fx.opts.ManifestPath); err == nil {
+		t.Fatal("rolled-back resume must not bump the generation")
+	}
+	if _, err := os.Stat(fx.opts.IntentPath); err == nil {
+		t.Fatal("rolled-back intent must be cleared so a fresh apply can run")
+	}
+
+	// The re-run apply deletes the row, bumps the generation and mints the
+	// one tombstone.
+	fx.opts.Selector = Selector{Project: "orphaned"}
+	fx.opts.Apply = true
+	fx.opts.NoQuarantine = true
+	report, err := Run(ctx, fx.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.UsageRowsDeleted != 1 || report.dbMutations() != 1 || report.Generation != 1 {
+		t.Fatalf("usage-only residue: usage=%d mutations=%d gen=%d, want 1/1/1", report.UsageRowsDeleted, report.dbMutations(), report.Generation)
+	}
+	if got := usageRows(); got != 0 {
+		t.Fatalf("apply left %d usage rows, want 0", got)
+	}
+	if got := tombstones(); got != 1 {
+		t.Fatalf("usage-only apply minted %d purge.apply tombstones, want 1", got)
 	}
 	if _, err := os.Stat(fx.opts.IntentPath); err == nil {
 		t.Fatal("apply must remove the intent")
 	}
-	// Lost-flip variant: a pre-commit intent whose only probe is the project
-	// row count, rows gone -> DB work is inferred and the generation advances.
-	if err := writeIntent(fx.opts.IntentPath, intentJournal{
-		Phase:            phasePreCommit,
-		Selector:         "project",
-		ProbeProject:     "orphaned",
-		ProbeProjectRows: 1,
-	}); err != nil {
+
+	// Same journal, row gone: the transaction committed and only the flip was
+	// lost, so the generation advances.
+	if err := writeIntent(fx.opts.IntentPath, journal); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := ResumeIntent(context.Background(), fx.opts)
+	resumed, err := ResumeIntent(ctx, fx.opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if resumed.Generation != 2 {
 		t.Fatalf("lost-flip usage-only resume must bump generation, got %d", resumed.Generation)
 	}
-	second, err := Run(context.Background(), fx.opts)
+	if _, err := os.Stat(fx.opts.IntentPath); err == nil {
+		t.Fatal("resume must remove the intent")
+	}
+
+	// Convergence: nothing left to delete, no bump, no new tombstone.
+	second, err := Run(ctx, fx.opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.UsageRowsDeleted != 0 || second.Generation != 2 {
-		t.Fatalf("re-apply not convergent: usage=%d gen=%d", second.UsageRowsDeleted, second.Generation)
+	if second.dbMutations() != 0 || second.Generation != 2 {
+		t.Fatalf("re-apply not convergent: mutations=%d gen=%d", second.dbMutations(), second.Generation)
+	}
+	if got := tombstones(); got != 1 {
+		t.Fatalf("purge.apply tombstones after resume and re-apply=%d, want 1", got)
 	}
 }
 
