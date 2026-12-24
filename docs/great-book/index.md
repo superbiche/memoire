@@ -1,6 +1,6 @@
 # The Memoire Great Book
 
-*v0.7 edition — 2026-11-02.*
+*v0.8 edition — 2026-12-24.*
 
 This is the human-readable manual of Memoire: one written book, one edition per
 version, written for the reader who has never seen this system before (D174).
@@ -11,7 +11,19 @@ and what its command, HTTP, and MCP surfaces contain.
 
 ## What changed since the last edition
 
-The previous edition, v0.6, described a Memoire that derived memory: a model
+The 0.8 line changed how Memoire is developed, not what it is. Until 0.7 the
+work happened in a private repository, and each release was a selection of files
+copied out of it. Since 0.8.0 there is one public repository: the code, the
+tests, the runbook, the design documents and this book are written there, and
+its CI runs on every push. What stays private is a ledger with the record of
+past decisions, captured data and the author's own deployment configuration.
+
+The chapters keep the text of the 0.7 edition, corrected where the code has
+moved since; their date lines say so.
+
+### What the 0.7 edition had changed
+
+The edition before that, v0.6, described a Memoire that derived memory: a model
 read the captured record, proposed observations, a human reviewed them, and the
 accepted ones were handed back to future sessions. On 2026-11-01 the operator
 ruled that this is no longer Memoire's job (L0010, rulings R1 and R2). A
@@ -23,7 +35,7 @@ when* — as a dated lookup over raw records. It holds no derived memory on its
 default read surfaces. The derive and embed lanes that fed the old design were
 retired from the deployment the same day.
 
-This edition is written to that scope. The derivation, review and embedding
+The book is written to that scope. The derivation, review and embedding
 machinery gets a short historical account in chapter 2, because the code and
 the stored rows still exist and a reader will meet their traces; it is not
 described as something the system does.
@@ -49,20 +61,21 @@ once it has.
 A note on citations, since you will see them everywhere. A bare `D<n>` is an
 entry in Memoire's own decision journal; `L<nnnn>` is a short historical
 architecture note; a cross-repository citation carries its prefix, as in
-`liaison:D97`. Paths are relative to the repository root. The public tree
-carries this book, `README.md`, `QUICKSTART.md`, `VERSION`, the
-code, the schemas and `docs/API-SURFACE.json`; the ledgers, the runbook and
-the design documents this book mentions by name live in the private source
-repository, and are named so that you know they exist, not so that you can open
-them.
+`liaison:D97`. Paths are relative to the repository root, and the documents this
+book names by path are in the repository with it: `docs/RUNBOOK.md`, the design
+documents under `docs/`, `docs/API-SURFACE.json`. Two things are named that you
+cannot open: the decision ledgers, and the author's deployment tree (`cdk8s/`,
+chapter 4). They live in the private ledger repository, and are named so that
+you know they exist.
 
 ## Version, license and honesty notes
 
-The version is in `VERSION`, and its one-line goal is the release goal of the
-0.7 line: Memoire ships its first public release — a curated export of the
-code, this book, the punch-list of known gaps, and the quickstart, with a
-signed distribution tarball and a bootstrap script, and honest read surfaces.
-This edition describes the tree as it stood on the date above.
+The version is in `VERSION`, and the line under it is the goal of that release:
+for 0.8.0, one public repository with green public CI, the private ledger, and
+service images built from a public commit. A release also ships as a tarball for
+the standalone shape (`make dist`), with a checksum file and a bootstrap script.
+Known gaps are in the project tracker, not in the tree. This edition describes
+the tree as it stood on the date above.
 
 Memoire is licensed MIT; the `LICENSE` file and per-file SPDX headers are in the
 tree. Commits and tags published before 2026-12-22 stay under AGPL-3.0-only.

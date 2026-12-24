@@ -187,9 +187,10 @@ The history was reconstructed after the fact, from the commit record: v0.1 the
 raw store, v0.2 derivation, v0.3 governance and redaction, v0.4 product surface
 and multi-harness parity, v0.5 identity, evidence and custody, v0.6 the hub era
 (the service and its PostgreSQL database moved onto a Kubernetes hub in July
-2026), and v0.7 the first public release (D176). Inside the 0.7 line the
-purpose of the system changed — L0010 — which is why this edition is a rewrite
-and not a patch to v0.6.
+2026), v0.7 the first public release (D176), and v0.8 the move of the work itself
+into the public repository. Inside the 0.7 line the purpose of the system
+changed — L0010 — which is why the 0.7 edition was a rewrite and not a patch to
+v0.6; these chapters are that text, corrected where the code has moved since.
 
 This book is the written layer, and one edition is written per version. It is
 never generated. Chapter 2 follows one event from capture to its hand-off.
