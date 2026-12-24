@@ -156,7 +156,7 @@ if (mode === "gen") {
   process.exit(0);
 }
 
-process.env.MEMOIRE_PROJECTS_REGISTRY ||= "/nonexistent/memoire-projects.json";
+process.env.MEMOIRE_PROJECTS_REGISTRY = "/nonexistent/memoire-projects.json";
 process.env.MEMOIRE_RESOLVE_PROJECT = realResolver;
 process.env.TZ ||= "UTC";
 
