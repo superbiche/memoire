@@ -182,6 +182,7 @@ case "${MEMOIRE_CAPTURE:-}" in off|0|false) exit 0 ;; esac
 #   -h, --help            this block
 # Environment: MEMOIRE_CODEX_STUCK_S, MEMOIRE_CODEX_BATCH_RECORDS,
 # MEMOIRE_CODEX_BATCH_SECONDS, MEMOIRE_QUEUE_BIN, MEMOIRE_RESOLVE_PROJECT,
+# MEMOIRE_QUEUE_LANE (read by the queue writer, set by the Codex trigger),
 # MEMOIRE_CAPTURE_CURSOR_DIR, MEMOIRE_HOME.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

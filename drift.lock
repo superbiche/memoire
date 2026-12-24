@@ -13,7 +13,7 @@ sig = "c19e85bf58850e0b"
 [[bindings]]
 doc = "AGENTS.md"
 target = "services/api/internal/queuewriter/queuewriter.go"
-sig = "ad018002df72fed4"
+sig = "1a42975cd45dee48"
 
 [[bindings]]
 doc = "AGENTS.md"

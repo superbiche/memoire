@@ -2,9 +2,10 @@
 // Copyright (C) 2026 Michel Tomas
 
 // memoire-forward is the client half of remote-capable capture (memoire:D147
-// slice 3): it drains the LOCAL file queue by forwarding each envelope to the
-// hub's POST /v1/events, deleting the local copy only on the queue-accept ack
-// (202 + "queued":true). See services/api/internal/forwarder for semantics.
+// slice 3): it drains the LOCAL file queue to the hub in batches
+// (POST /v1/events/batch, or POST /v1/events for a single envelope), deleting
+// a local copy only once the hub acknowledged that envelope. See
+// services/api/internal/forwarder for semantics.
 //
 // Modes:
 //

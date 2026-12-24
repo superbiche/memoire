@@ -23,6 +23,10 @@ set -uo pipefail
 # environment (MEMOIRE_TRIGGER_NEEDLE) and reaches jq the same way: never an
 # argument of any process, never a file.
 #
+# The reader runs with MEMOIRE_QUEUE_LANE=live: the queue writer it calls marks
+# the items as live in their file names (codex-cli.live), so the forwarder can
+# send them ahead of a catch-up import. The events and their ids do not change.
+#
 # transcript_path is nullable in the Stop input: null -> one log line, exit 0.
 # Opt-in: MEMOIRE_HOOK_CAPTURE=on AND MEMOIRE_CAPTURE_CODEX=on in
 # $MEMOIRE_HOME/capture-tick.env (single key, last wins, on|1|true, never
@@ -98,7 +102,7 @@ if [[ "${1:-}" == "--run" ]]; then
   mkdir -p "$MEMOIRE_HOME/tmp" 2>/dev/null
   RUN_DIR="$(mktemp -d "$MEMOIRE_HOME/tmp/trigger-codex.XXXXXX" 2>/dev/null)" || tr_done "error=mktemp"
   trap 'rm -rf -- "$RUN_DIR"; tr_finish' EXIT
-  timeout -k 2 "$TMO" "$READER" --tail --summary --max-seconds "$(( TMO > 5 ? TMO - 5 : 1 ))" "$ROLLOUT" </dev/null >"$RUN_DIR/out" 2>"$RUN_DIR/err"
+  MEMOIRE_QUEUE_LANE=live timeout -k 2 "$TMO" "$READER" --tail --summary --max-seconds "$(( TMO > 5 ? TMO - 5 : 1 ))" "$ROLLOUT" </dev/null >"$RUN_DIR/out" 2>"$RUN_DIR/err"
   rc=$?
   FILES=0 EVENTS=0 FAILED=0 STOPPED=0 LEFT=0
   IFS=$'\t' read -r FILES EVENTS FAILED STOPPED LEFT < <(tail -n 1 "$RUN_DIR/out" 2>/dev/null)

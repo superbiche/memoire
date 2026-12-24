@@ -15,6 +15,14 @@ import "strings"
 // queue item name (queuewriter.queueFileNameAt).
 const hashHexLen = 64
 
+// LiveSuffix ends the adapter field of a queue item that a capture trigger
+// wrote for a turn that just ended ("codex-cli.live"), as opposed to the
+// catch-up reader's items of the same adapter ("codex-cli"). It exists in the
+// file name only, for consumers that order the queue. The envelope keeps the
+// plain source_adapter: event identity hashes it, and the trigger and the
+// catch-up reader must produce the same identity for the same record.
+const LiveSuffix = ".live"
+
 // IsItem reports whether a queue-directory entry is a processable item.
 // The drainer's pending pick and the forwarder's pick select exactly
 // these; every accounting surface (/v1/health depths and age, /metrics,

@@ -198,14 +198,15 @@ the client yourself, at mode `0600`.
 The interesting case is a **thin client**: a workstation that captures into a hub
 but holds no secrets. It gets a token with `write` scope only. Its hooks write to
 a local queue as usual, and `memoire-forward` drains that queue to the hub's
-ingest endpoint, deleting each local file only on the hub's queue-accepted
-acknowledgement. The client holds no database credentials, and it cannot read the
+batch ingest endpoint, deleting each local file only once the hub acknowledged
+that envelope. The client holds no database credentials, and it cannot read the
 corpus back. Forwarding is at-least-once; a transport error, a server error or an
-authentication failure leaves the item pending and backs the loop off (two
-seconds up to five minutes), while any other client error moves that one item to
-`failed/` as poison. Items from priority adapters — by default the Claude Code
-hook — go ahead of any backlog, and the rest go in slices of 150, so a first
-import of a large history does not delay live capture.
+authentication failure leaves the whole batch pending and backs the loop off
+(two seconds up to five minutes), while an item the hub refuses moves to
+`failed/` as poison, alone: the rest of its batch is delivered. Items from
+priority adapters — by default the Claude Code hook and the turns the Codex
+trigger captures — go ahead of any backlog, and a batch holds at most 150 items,
+so a first import of a large history does not delay live capture.
 
 One rule follows from the queue design and is easy to violate by accident:
 **exactly one consumer per queue.** A machine runs either the drainer (because it

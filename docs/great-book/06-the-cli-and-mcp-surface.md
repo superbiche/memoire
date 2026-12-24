@@ -134,8 +134,11 @@ about conflicting project roots — which the MCP tools prepend to their output.
   that does not validate is preserved in `queue/failed/` rather than refused,
   because capture is never blocked. The body is a generic event; each client's
   native fields live inside `payload`, never as top-level columns.
-- `POST /v1/events/batch` — the same, many envelopes per request, reporting how
-  many were queued and rejected.
+- `POST /v1/events/batch` — the same, many envelopes per request under `events`.
+  The `202` lists the `queued` file names and the `rejected` envelopes, each with
+  its `index` in the request, a `reason` and the `status` the single route would
+  have answered: `422` when the envelope itself is refused, `500` when the
+  service could not write it and sending it again can work.
 - `DELETE /v1/events/{id}` — visibility deletion, not erasure (`admin`). Chapter 3
   explains exactly what it does and does not remove.
 
@@ -376,7 +379,7 @@ The service reads its configuration from the environment, all of it optional:
 | `MEMOIRE_FAILED_TTL_DAYS` | `30` | how long failed queue files are kept; `0` disables the reap |
 | `MEMOIRE_FORWARD_URL` | unset | remote hub URL for forward mode |
 | `MEMOIRE_FORWARD_TOKEN_FILE` | `$MEMOIRE_HOME/forward-token` | the hub token, kept separate from this machine's own |
-| `MEMOIRE_FORWARD_PRIORITY_ADAPTERS` | `claude-code` | adapters forwarded ahead of any backlog; empty disables |
+| `MEMOIRE_FORWARD_PRIORITY_ADAPTERS` | `claude-code,codex-cli.live` | adapters forwarded ahead of any backlog; `<adapter>.live` names only what a capture trigger queued; empty disables |
 | `MEMOIRE_SKEW_ALERT_SECONDS` | `60` | clock-skew alert threshold; `0` disables |
 | `MEMOIRE_CAPTURE` | on | `off` is the session-level capture kill switch |
 | `MEMOIRE_TOKEN_FILE` | `$MEMOIRE_HOME/token` | the bearer the hooks and the MCP server present |
