@@ -72,7 +72,6 @@ MEMOIRE_AUTO_DERIVE=0 \
 MEMOIRE_HOME="$WORK/home" \
 MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
 MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/fake-capture" \
-MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_DERIVE_KEY_ENV=HOME \
 bash "$SWEEP" || fail "kill-switched sweep must exit 0"
 grep -q "sweep skipped=auto_derive_disabled" "$LOG" || fail "sweep marker line missing"
@@ -87,7 +86,6 @@ MEMOIRE_DB= \
 MEMOIRE_HOME="$WORK/home" \
 MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
 MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/fake-capture" \
-MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_DERIVE_KEY_ENV=HOME \
 bash "$SWEEP" || fail "control sweep must exit 0"
 grep -q "CALLED" "$EXEC_LOG" || fail "control sweep must invoke derive (fixture broken?)"

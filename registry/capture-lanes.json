@@ -32,20 +32,6 @@
       },
       "acpx": "boundaries"
     },
-    "qwen": {
-      "native": {
-        "lane": "rollout-sweep",
-        "enable_env": "MEMOIRE_CAPTURE_QWEN",
-        "timer": "memoire-capture-qwen-tick.timer",
-        "scripts": [
-          "scripts/memoire-capture-qwen-rollout.sh",
-          "scripts/memoire-capture-qwen-tick.sh"
-        ],
-        "doc": "chat JSONL sweep under ~/.qwen/projects"
-      },
-      "acpx": "journal",
-      "acpx_doc": "qwen-code has no acpx agent in the inventory; the lane is declared for completeness and is n/a while that holds"
-    },
     "opencode": {
       "native": {
         "lane": "store-sweep",

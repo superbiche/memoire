@@ -62,15 +62,5 @@ sig = "1a11c275e1f3a47e"
 
 [[bindings]]
 doc = "docs/RUNBOOK.md"
-target = "scripts/capture-qwen-tick-timer.sh"
-sig = "e4922155ade4f650"
-
-[[bindings]]
-doc = "docs/RUNBOOK.md"
 target = "scripts/memoire-capture-acpx-tick.sh"
 sig = "de62d8efc45fad16"
-
-[[bindings]]
-doc = "docs/RUNBOOK.md"
-target = "scripts/memoire-capture-qwen-tick.sh"
-sig = "34b4b8cab4a6132c"

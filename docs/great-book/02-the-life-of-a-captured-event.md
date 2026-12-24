@@ -26,7 +26,7 @@ Not every harness has hooks, and Memoire does not pretend otherwise. Claude Code
 is captured live through hooks on prompt submission and on tool use, plus a
 checkpoint at compaction and at session end, plus a timer that streams the
 assistant's own text out of the transcript file every ten minutes (the
-assistant's words live only there). Codex, Qwen and opencode are captured by
+assistant's words live only there). Codex and opencode are captured by
 timers that sweep their own session files or stores; Pi through an extension;
 sessions driven through the `acpx` client by a journal sweep; and a generic
 text adapter takes anything else. Gemini has no adapter at all (chapter 5 lists

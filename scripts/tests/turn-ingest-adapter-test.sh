@@ -3,11 +3,11 @@
 # Copyright (C) 2026 Michel Tomas
 set -euo pipefail
 
-# turn-ingest-adapter-test.sh — regression test for the codex/qwen
-# assistant-turn adapters (turn-ingest campaign Phase 1, slice 2). Pure
+# turn-ingest-adapter-test.sh — regression test for the codex
+# assistant-turn adapter (turn-ingest campaign Phase 1, slice 2). Pure
 # --dry-run over the committed smoke fixtures: no API, no queue writes, no
 # provider. The live end-to-end path is covered by the foreign tests
-# (make codex-rollout-capture-test / qwen-rollout-smoke).
+# (make codex-rollout-capture-test).
 #
 # Covered (codex, capture-all): session_meta → thread facts
 # only; legacy event_msg agent_message → codex_record with legacy_ui (no
@@ -16,10 +16,6 @@ set -euo pipefail
 # deterministic codex:<thread>:<ordinal> ids with the ln<line> fallback;
 # capture-all has NO text cap (MEMOIRE_BACKFILL_TEXT_MAX is ignored); the
 # session cwd resolves through the registry.
-#
-# Covered (qwen, unchanged): agent_message → qwen_assistant_turn; non-thought
-# text parts only; deterministic source_event_ids; the MEMOIRE_BACKFILL_TEXT_MAX
-# cap truncates the event text and flags text_truncated in the payload.
 #
 # Part 2 (streaming capture, Fibery #342) covers the CC transcript adapter's
 # byte cursor against a stub queue writer in a scratch MEMOIRE_HOME: first
@@ -45,9 +41,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CODEX_SCRIPT="$ROOT/scripts/memoire-capture-codex-rollout.sh"
-QWEN_SCRIPT="$ROOT/scripts/memoire-capture-qwen-rollout.sh"
 CODEX_FIXTURE="$ROOT/tests/foreign/fixtures/codex-rollout-sample.jsonl"
-QWEN_FIXTURE="$ROOT/tests/foreign/fixtures/qwen-rollout-sample.jsonl"
 
 command -v jq >/dev/null || { echo "SKIP: jq not available"; exit 0; }
 
@@ -132,38 +126,17 @@ codex_uncapped="$(MEMOIRE_BACKFILL_TEXT_MAX=5 "$CODEX_SCRIPT" --dry-run "$TURN_F
 grep -q "codexturnneedle applied the patch" <<<"$codex_uncapped" \
   || fail "codex capture-all must ignore MEMOIRE_BACKFILL_TEXT_MAX"
 
-# --- qwen: non-thought text parts become qwen_assistant_turn ------------------
-qwen_out="$("$QWEN_SCRIPT" --dry-run "$QWEN_FIXTURE" 2>/dev/null)"
-qwen_turns="$(jq -c 'select(.event_type=="qwen_assistant_turn")' <<<"$qwen_out")"
-[[ "$(grep -c . <<<"$qwen_turns")" == 1 ]] || fail "qwen fixture must yield exactly 1 assistant turn"
-grep -q "qwenturnneedle" <<<"$qwen_turns" || fail "qwen turn text missing from dry-run output"
-grep -q "qwenthoughtneedle" <<<"$qwen_turns" && fail "qwen thought part must never emit"
-[[ "$(jq -r '.source_event_id' <<<"$qwen_turns")" == "qwen-turn:qwen-smoke-session-20260707:qwen-line-0002" ]] \
-  || fail "qwen turn source_event_id must be deterministic per (session, line uuid)"
-jq -e '.payload.backfill_generation | length > 0' <<<"$qwen_turns" >/dev/null \
-  || fail "qwen turn payload missing backfill_generation"
-jq -e '.payload.text_truncated == false' <<<"$qwen_turns" >/dev/null \
-  || fail "short qwen turn must not be flagged truncated"
-
-qwen_capped="$(MEMOIRE_BACKFILL_TEXT_MAX=14 "$QWEN_SCRIPT" --dry-run "$QWEN_FIXTURE" 2>/dev/null \
-  | jq -c 'select(.event_type=="qwen_assistant_turn")')"
-[[ "$(jq -r '.text' <<<"$qwen_capped")" == "qwenturnneedle" ]] \
-  || fail "qwen turn text not capped at MEMOIRE_BACKFILL_TEXT_MAX"
-jq -e '.payload.text_truncated == true' <<<"$qwen_capped" >/dev/null \
-  || fail "capped qwen turn must be flagged truncated"
-
 # --- resolver wiring: session cwd resolves through the registry ---------------
-# Proves both rollout adapters run the shared resolver on the session cwd
-# (codex fixture cwd = /tmp/codex-smoke-project, qwen = /tmp/qwen-smoke-project)
-# rather than taking a bare basename.
+# Proves the rollout adapter runs the shared resolver on the session cwd
+# (codex fixture cwd = /tmp/codex-smoke-project) rather than taking a bare
+# basename.
 REG="$(mktemp --suffix=.json)"
 trap 'rm -f "$TURN_FIXTURE" "$DUP_FIXTURE" "$REG"; rm -rf "$SCRATCH_MH"' EXIT
 cat > "$REG" <<'JSON'
 {
   "schema": "liaison-memoire-projects/1",
   "projects": {
-    "codex-mapped": { "display": "codex-smoke-project", "paths": ["/tmp/codex-smoke-project"] },
-    "qwen-mapped":  { "display": "qwen-smoke-project",  "paths": ["/tmp/qwen-smoke-project"] }
+    "codex-mapped": { "display": "codex-smoke-project", "paths": ["/tmp/codex-smoke-project"] }
   }
 }
 JSON
@@ -173,12 +146,7 @@ codex_proj="$(MEMOIRE_PROJECTS_REGISTRY="$REG" "$CODEX_SCRIPT" --dry-run "$TURN_
 [[ "$codex_proj" == "codex-mapped" ]] \
   || fail "codex adapter must resolve session cwd through the registry (got '$codex_proj')"
 
-qwen_proj="$(MEMOIRE_PROJECTS_REGISTRY="$REG" "$QWEN_SCRIPT" --dry-run "$QWEN_FIXTURE" 2>/dev/null \
-  | jq -r 'select(.event_type=="qwen_assistant_turn") | .project' | head -1)"
-[[ "$qwen_proj" == "qwen-mapped" ]] \
-  || fail "qwen adapter must resolve session cwd through the registry (got '$qwen_proj')"
-
-# --project override still beats the registry on both adapters.
+# --project override still beats the registry.
 codex_forced="$(MEMOIRE_PROJECTS_REGISTRY="$REG" "$CODEX_SCRIPT" --dry-run --project forced "$TURN_FIXTURE" 2>/dev/null \
   | jq -r 'select(.event_type=="codex_assistant_turn") | .project' | head -1)"
 [[ "$codex_forced" == "forced" ]] || fail "codex --project override must beat the registry"

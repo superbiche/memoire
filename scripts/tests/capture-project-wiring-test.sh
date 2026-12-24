@@ -5,19 +5,18 @@ set -euo pipefail
 
 # capture-project-wiring-test.sh — proves the LIVE capture adapters route
 # project attribution through the shared resolver (liaison:D238 project-identity
-# slice, 2026-07-18). Covers memoire-capture-text.sh, the codex/qwen live
-# wrappers that exec it, and the CC hook adapter memoire-capture-claude.sh.
+# slice, 2026-07-18). Covers memoire-capture-text.sh, the codex live
+# wrapper that execs it, and the CC hook adapter memoire-capture-claude.sh.
 #
 # Pure and offline: a stub queue bin captures the -project argument, a fixture
 # registry drives resolution, nothing writes to Memoire or the live registry.
-# The rollout backfills' wiring is covered by turn-ingest-adapter-test.sh;
+# The rollout backfill's wiring is covered by turn-ingest-adapter-test.sh;
 # the native opencode adapter by tests/foreign/opencode-capture.sh; the
 # resolver core by resolve-project-test.sh.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TEXT_SCRIPT="$ROOT/scripts/memoire-capture-text.sh"
 CODEX_SCRIPT="$ROOT/scripts/memoire-capture-codex.sh"
-QWEN_SCRIPT="$ROOT/scripts/memoire-capture-qwen.sh"
 CLAUDE_SCRIPT="$ROOT/scripts/memoire-capture-claude.sh"
 
 command -v jq >/dev/null || { echo "SKIP: jq not available"; exit 0; }
@@ -88,15 +87,12 @@ out="$(MEMOIRE_PROJECT=forced MEMOIRE_CWD=/home/user/projfoo "$TEXT_SCRIPT" --te
 [[ "$(proj_of "$out")" == "forced" ]] \
   || fail "text: MEMOIRE_PROJECT override must win, got '$(proj_of "$out")'"
 
-# --- codex / qwen live wrappers (exec memoire-capture-text.sh) ----------------
-# The wrappers must NOT pre-set MEMOIRE_PROJECT to basename (that would defeat
+# --- codex live wrapper (execs memoire-capture-text.sh) -----------------------
+# The wrapper must NOT pre-set MEMOIRE_PROJECT to basename (that would defeat
 # the registry). MEMOIRE_CWD is the launch/session dir here.
 out="$(MEMOIRE_CWD=/home/user/projfoo "$CODEX_SCRIPT" --text hi 2>/dev/null)"
 [[ "$(proj_of "$out")" == "client-projfoo" ]] \
   || fail "codex wrapper: registry hit expected client-projfoo, got '$(proj_of "$out")'"
-out="$(MEMOIRE_CWD=/home/user/projfoo "$QWEN_SCRIPT" --text hi 2>/dev/null)"
-[[ "$(proj_of "$out")" == "client-projfoo" ]] \
-  || fail "qwen wrapper: registry hit expected client-projfoo, got '$(proj_of "$out")'"
 
 # --- memoire-capture-claude.sh (CC hook) --------------------------------------
 # The hook resolves from the payload .cwd (session home).

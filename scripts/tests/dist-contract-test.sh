@@ -73,8 +73,6 @@ MANIFEST="$WORK/expected.txt"
     "scripts/memoire-capture-codex.sh" \
     "scripts/memoire-capture-codex-rollout.sh" \
     "scripts/memoire-capture-opencode.sh" \
-    "scripts/memoire-capture-qwen.sh" \
-    "scripts/memoire-capture-qwen-rollout.sh" \
     "scripts/memoire-capture-text.sh" \
     "scripts/memoire-inject-claude.sh" \
     "scripts/memoire-inject-envelope.sh" \

@@ -80,7 +80,7 @@
 # leading newlines dropped, text_offset still counting them.
 # The split point is FIXED at 6000 (slice by jq characters) and is not
 # read from the environment: MEMOIRE_BACKFILL_TEXT_MAX no longer applies to this
-# reader (the Qwen reader keeps it), because a moved boundary would break the
+# reader, because a moved boundary would break the
 # convergence with events already on the hub. The continuation text travels
 # through memoire-queue -text-file (a file under the run's temp dir, removed
 # after the write), never argv.

@@ -212,17 +212,6 @@ echo "note from a hook or shell" | \
 
 This wrapper is the first hook-friendly surface: it reads text from stdin or `--text`, writes through `memoire-queue`, and does not require the API to be running.
 
-Qwen capture wrapper:
-
-```bash
-echo "note from Qwen" | \
-  MEMOIRE_HOME=./tmp/memoire-home \
-  ./scripts/memoire-capture-qwen.sh \
-    --project memoire
-```
-
-The Qwen wrapper only sets Qwen defaults (`source_adapter=qwen-cli`, `event_type=note`) before delegating to the generic text capture adapter.
-
 Codex capture wrapper:
 
 ```bash
@@ -328,34 +317,6 @@ working copies live in `~/.memoire/tmp/opencode-capture/` (mode 0700, a killed
 run's directory removed by the next run), never under `/tmp`. One cursor file per
 session under `~/.memoire/capture-cursors/opencode/` keeps a position per source
 and is written after every batch. Test: `make opencode-capture-test`.
-
-Qwen rollout capture (foreign-harness tool events):
-
-```bash
-# Ingest qwen chats modified in the last 24h:
-./scripts/memoire-capture-qwen-rollout.sh --scan
-
-# Ingest one specific session transcript:
-./scripts/memoire-capture-qwen-rollout.sh ~/.qwen/projects/<cwd-slug>/chats/<sessionId>.jsonl
-
-# Preview without writing:
-./scripts/memoire-capture-qwen-rollout.sh --dry-run --scan --since "2 hours ago"
-```
-
-qwen-code has no Memoire hook equivalent, so tool-event capture is
-transcript-driven: the script parses qwen JSONL files under
-`~/.qwen/projects/<cwd-slug>/chats/`, joins assistant `functionCall` parts to
-matching successful `tool_result` lines, and emits one `qwen_FileEdit` queue
-event per successful `edit` or `write_file`. The event carries
-`source_adapter=qwen-cli`, the qwen session id, the matched tool-result
-timestamp, the native qwen `tool_name`, and `tool_input.file_path`, which is the
-shape `GET /v1/events/tool-window` derives `paths_touched` from. Failed edits
-and non-mutating tools are skipped; `--include-prompts` adds
-`qwen_UserMessage` events for prompt parity. Re-running over the same
-transcripts is idempotent: `source_event_id` is deterministic per
-(session, call, path) and the store dedups on it. Payloads carry paths and
-transcript provenance only, never `write_file.content`, `edit.old_string`, or
-`edit.new_string`. Smoke: `make qwen-rollout-smoke`.
 
 Claude Code hook capture wrapper:
 
@@ -600,36 +561,6 @@ tick; a large backlog drains over several ticks. `rc=124` with `timed_out=1`
 means the bound expired and TERM ended the adapter, `rc=137` that it had to be
 killed; a `fail="..."` part carries the adapter's first failure lines.
 
-Qwen Code capture tick (separate from the other ticks, off by default):
-`scripts/capture-qwen-tick-timer.sh install|start|stop|status|run-once|uninstall`
-installs `memoire-capture-qwen-tick`, every ten minutes at :09 with a randomized
-60s delay and persistent scheduling. It runs `scripts/memoire-capture-qwen-tick.sh`
-and the existing Qwen rollout adapter, including user prompts and visible assistant
-turns. The service reads the same optional `~/.memoire/capture-tick.env` on each
-invocation; the tick never sources it. The operator enables it with
-`MEMOIRE_CAPTURE_QWEN=on|1|true`. Unset, `off`, `0` or `false` log
-`tick_qwen skipped=qwen_switch_off`; other values log
-`skipped=qwen_switch_unrecognised`. `MEMOIRE_CAPTURE=off|0|false` disables it.
-
-It has its own lock and successful per-file metadata state under
-`~/.memoire/state/qwen-tick/`. Files under `~/.qwen/projects/*/chats/*.jsonl`
-are selected by `MEMOIRE_TICK_SINCE_S` (172800s) and `MEMOIRE_TICK_QUIET_S`
-(120s). `MEMOIRE_QWEN_SESSIONS_DIR` overrides the root. Unchanged files are
-skipped; changed files replay through the accepted reader's deterministic event
-ids. Failed, timed-out or concurrently changing files remain eligible. This is
-full-file replay, not Codex byte-tail capture: the reader joins tool results
-across the session. The independent process group receives TERM then KILL at
-`MEMOIRE_QWEN_TICK_TIMEOUT` (240s) plus `MEMOIRE_QWEN_TICK_KILL_S` (10s).
-The installer computes `TimeoutStartSec` as that sum plus 60s from invocation
-environment only; reinstall after changing it. Its temporary worktree ExecStart
-must be reinstalled from the canonical checkout after reviewed release landing.
-
-One numeric line per tick goes to `~/.memoire/log/capture-qwen-tick.log`:
-`tick_qwen files=N events=N failed_files=N unchanged=N stopped=0|1 timed_out=0|1 rc=N`.
-No transcript, queue envelope or arbitrary adapter diagnostic is logged. Exit
-status is always zero for a completed tick, including skips; inspect its counts.
-The tick needs Python 3 and the rollout reader's existing jq/queue dependencies.
-
 Acpx capture tick (separate from the other ticks, off by default):
 `scripts/capture-acpx-tick-timer.sh install|start|stop|status|run-once|uninstall`
 installs `memoire-capture-acpx-tick`, every ten minutes at :03 with a randomized
@@ -704,7 +635,6 @@ loser's bytes wait for the next trigger or tick (latency, never loss).
 
 | leg | registered as | script | inline work |
 |---|---|---|---|
-| Qwen Code | timer only (`memoire-capture-qwen-tick`, :09); no per-turn hook | `scripts/memoire-capture-qwen-tick.sh` | none; gated periodic rollout capture described above |
 | Acpx | timer only (`memoire-capture-acpx-tick`, :03); no per-turn hook | `scripts/memoire-capture-acpx-tick.sh` | none; gated periodic capture of acpx worker sessions described above |
 | Claude Code | `Stop` (second entry next to the attribution hook), timeout 5, plain (liaison has no `async` passthrough) | `scripts/memoire-trigger-capture-claude.sh` | polls at most 1.5 s for the turn's final text in the transcript (the transcript lags Stop), starts the reader in a session of its own, waits at most 1 s for it |
 | Codex | `Stop`, timeout 3; needs the operator's approval in the Codex TUI, and again after any later change to the entry | `scripts/memoire-trigger-capture-codex.sh` | detaches at once (under 100 ms); the detached run polls up to 5 s for the turn's closing record, then runs the reader either way |
@@ -716,8 +646,8 @@ enables the three trigger legs and is OFF by default; the Codex and OpenCode leg
 also need their existing `MEMOIRE_CAPTURE_CODEX` / `MEMOIRE_CAPTURE_OPENCODE`
 gates; `MEMOIRE_CAPTURE=off` kills everything, whether it is written in
 that file (`off|0|false`, last assignment wins; logged `status=disabled`) or set in
-the process environment (`status=capture-off`). The ticks, including Qwen Code, do not read
-`MEMOIRE_HOOK_CAPTURE`; Qwen Code has no per-turn trigger leg. The detached part re-reads the switches itself. A Claude
+the process environment (`status=capture-off`). The ticks do not read
+`MEMOIRE_HOOK_CAPTURE`. The detached part re-reads the switches itself. A Claude
 attribution fork (`MEMOIRE_ATTRIB_FORK`) and a re-entered Stop
 (`stop_hook_active`) are skipped. Every trigger exits 0 whatever happens and logs
 one line per stage (`hook`, `run`) to `~/.memoire/log/trigger-<claude|codex|
@@ -849,7 +779,7 @@ are ALL newlines (never ingested by the old reader) has its leading newlines
 dropped, and `text_offset` still counts them.
 
 The split point is fixed at 6000 characters. `MEMOIRE_BACKFILL_TEXT_MAX` is no
-longer read by this reader (the Qwen reader still uses it): a changed cap would
+longer read by this reader: a changed cap would
 move the boundary and break the convergence with events already on the hub. The
 continuation text is passed to `memoire-queue -text-file` (a file in a temp
 directory of the run, removed after the write), so a 300 KB turn never travels

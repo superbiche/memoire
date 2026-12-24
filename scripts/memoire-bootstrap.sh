@@ -295,7 +295,7 @@ Add to ~/.claude/settings.json (merge into any existing "hooks" object):
   }
 }
 $stop_note
-Session-start injection is opt-in (MEMOIRE_INJECT); Codex / Qwen / opencode
+Session-start injection is opt-in (MEMOIRE_INJECT); Codex / opencode
 capture wiring: see QUICKSTART.md.
 JSON
 }

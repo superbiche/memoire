@@ -186,7 +186,6 @@ The lanes today:
 |---|---|
 | Claude Code | hooks on prompt and tool use, a checkpoint at compaction and session end, and a ten-minute transcript tick |
 | Codex | a timer sweeping its rollout files |
-| Qwen | a timer sweeping its chat files (its own implementer contract governs the parser) |
 | opencode | a timer sweeping its session store, plus an injection plugin |
 | Pi | an extension that queues entries when the agent settles |
 | Antigravity | no native session store; captured only when driven through `acpx` |
@@ -242,7 +241,6 @@ first three are in Memoire's source repository; the rest are on the Liaison side
 - The evidence-adapter contract — the Memoire-side evidence echo, above.
 - The mirror protocol — remote custody of Memoire artifacts, and the contract that
   holds the non-local-custody gate closed. Chapter 3's subject.
-- The Qwen rollout capture contract — the implementer contract for the Qwen lane.
 - `docs/API-SURFACE.json` (public) — the versioned HTTP and MCP surface, enforced
   by contract tests. Chapter 6's reference is checked against it.
 - Liaison's retention and redaction policy (liaison:D97), against which Memoire

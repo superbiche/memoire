@@ -82,7 +82,6 @@ run_sweep() { # extra-env...
     MEMOIRE_DB= \
     MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
     MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/noop-capture" \
-    MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/noop-capture" \
     MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/noop-capture" \
     MEMOIRE_DERIVE_KEY_ENV=HOME \
     MEMOIRE_SWEEP_HOURS=99999999 \

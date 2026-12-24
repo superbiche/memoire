@@ -59,7 +59,7 @@ set -uo pipefail
 # SessionEnd hook (memoire-derive-auto.sh).
 #
 # Foreign-harness pre-pass (live turn ingest, 2026-07-12): before session
-# selection each tick, scan recent codex/qwen rollouts and the opencode
+# selection each tick, scan recent codex rollouts and the opencode
 # session store through their capture adapters so foreign assistant turns
 # reach the store the same tick their sessions are derived, then drain-wait
 # (bounded) for the file queue. The scan
@@ -147,7 +147,6 @@ SUPERSEDE_ARGS=()
 SESSION_LEG_BUDGET=$(( 1 << MAX_SPLIT_DEPTH ))
 SESSION_LEGS=0
 CAPTURE_CODEX_BIN="${MEMOIRE_CAPTURE_CODEX_BIN:-$SCRIPT_DIR/memoire-capture-codex-rollout.sh}"
-CAPTURE_QWEN_BIN="${MEMOIRE_CAPTURE_QWEN_BIN:-$SCRIPT_DIR/memoire-capture-qwen-rollout.sh}"
 CAPTURE_OPENCODE_BIN="${MEMOIRE_CAPTURE_OPENCODE_BIN:-$SCRIPT_DIR/memoire-capture-opencode.sh}"
 CAPTURE_SINCE="${MEMOIRE_SWEEP_CAPTURE_SINCE:-2 hours ago}"
 QUEUE_DIR="${MEMOIRE_QUEUE_DIR:-$MEMOIRE_HOME/queue}"
@@ -255,7 +254,6 @@ drain_wait() {
 }
 
 prepass codex "$CAPTURE_CODEX_BIN"
-prepass qwen "$CAPTURE_QWEN_BIN"
 prepass opencode "$CAPTURE_OPENCODE_BIN"
 drain_wait
 

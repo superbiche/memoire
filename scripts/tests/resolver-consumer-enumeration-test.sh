@@ -30,7 +30,6 @@ RESOLVER_WIRED=(
   memoire-capture-claude-transcripts.sh
   memoire-capture-codex-rollout.sh
   memoire-capture-opencode.sh
-  memoire-capture-qwen-rollout.sh
   memoire-capture-text.sh
   memoire-derive-auto.sh
   memoire-inject-claude.sh
@@ -42,7 +41,6 @@ RESOLVER_WIRED=(
 # would defeat .memoire/registry precedence for every capture they relay.
 DELEGATING_WRAPPERS=(
   memoire-capture-codex.sh
-  memoire-capture-qwen.sh
 )
 
 # Injector wrappers that DELEGATE by invoking a wired injector script

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 
-.PHONY: check githooks test-core test-ops ops-image pg-shadow-up pg-shadow-down pg-copy pg-replay pg-diff dev derive test smoke check-health restart-smoke codex-capture-smoke codex-rollout-capture-test opencode-capture-test acpx-capture-test coverage coverage-check qwen-rollout-smoke redaction-smoke claude-capture-smoke build ui quadlet-image quadlet-install quadlet-start quadlet-rebuild quadlet-stop quadlet-status quadlet-health fmt fmt-check schema-parity dist dist-sign dist-check
+.PHONY: check githooks test-core test-ops ops-image pg-shadow-up pg-shadow-down pg-copy pg-replay pg-diff dev derive test smoke check-health restart-smoke codex-capture-smoke codex-rollout-capture-test opencode-capture-test acpx-capture-test coverage coverage-check redaction-smoke claude-capture-smoke build ui quadlet-image quadlet-install quadlet-start quadlet-rebuild quadlet-stop quadlet-status quadlet-health fmt fmt-check schema-parity dist dist-sign dist-check
 
 GO_TAGS := sqlite_fts5
 # Build-stamp (MISSING #7): /v1/health reports the version the binary was
@@ -90,7 +90,6 @@ test-ops:
 	bash scripts/tests/live-turn-ingest-test.sh
 	bash scripts/tests/capture-tick-test.sh
 	bash scripts/tests/codex-capture-tick-test.sh
-	bash scripts/tests/qwen-capture-tick-test.sh
 	bash scripts/tests/opencode-capture-tick-test.sh
 	bash scripts/tests/require-ran.sh bash scripts/tests/pi-capture-tick-test.sh
 	bash scripts/tests/acpx-capture-tick-test.sh
@@ -164,9 +163,6 @@ coverage-check:
 	python3 scripts/memoire-coverage.py --strict
 	liaison harnesses coverage --owner memoire --strict
 
-qwen-rollout-smoke: build
-	./tests/foreign/qwen-rollout-capture-smoke.sh
-
 redaction-smoke: build
 	./tests/foreign/redaction-smoke.sh
 
@@ -202,8 +198,7 @@ DIST_BINS := memoire-api memoire-queue memoire-mint-token memoire-mcp \
 	memoire-derive memoire-forward memoire-purge memoire-redact-derived
 DIST_SCRIPTS := memoire-capture-claude.sh memoire-capture-claude-transcripts.sh \
 	memoire-capture-codex.sh memoire-capture-codex-rollout.sh \
-	memoire-capture-opencode.sh memoire-capture-qwen.sh \
-	memoire-capture-qwen-rollout.sh memoire-capture-text.sh \
+	memoire-capture-opencode.sh memoire-capture-text.sh \
 	memoire-inject-claude.sh memoire-inject-envelope.sh \
 	memoire-resolve-project.sh check-health.sh
 

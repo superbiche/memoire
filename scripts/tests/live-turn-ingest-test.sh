@@ -9,7 +9,7 @@ set -euo pipefail
 # intent — it never invokes a derive binary or opens the store. The checkpoint
 # fires at PreCompact as well as SessionEnd (Fibery #342), and both are
 # covered below. The sweep runs a
-# codex/qwen capture pre-pass before session selection. All fail-open paths
+# codex/opencode capture pre-pass before session selection. All fail-open paths
 # are pinned: a missing transcript, a hung adapter, or an unreachable API
 # must never block session end (hook exit 0 always).
 
@@ -219,7 +219,7 @@ grep -q "CAPTURE --tail $TRANSCRIPT" "$EXEC_LOG" || fail "capture must run even 
 : > "$LOG"; : > "$EXEC_LOG"
 cat > "$WORK/bin/fake-capture-fail" <<FAKE
 #!/usr/bin/env bash
-echo "CAPTUREQWEN \$*" >> "$EXEC_LOG"
+echo "CAPTURECODEX \$*" >> "$EXEC_LOG"
 echo "boom" >&2
 exit 1
 FAKE
@@ -235,21 +235,18 @@ MEMOIRE_AUTO_DERIVE=1 \
 MEMOIRE_DERIVE_NOTIFY=1 \
 MEMOIRE_DB= \
 MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
-MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/fake-capture" \
-MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/fake-capture-fail" \
+MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/fake-capture-fail" \
 MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/fake-capture-opencode" \
 MEMOIRE_DERIVE_KEY_ENV=HOME \
 bash "$SWEEP" || fail "sweep must exit 0"
-grep -q "CAPTURE --scan --since 2 hours ago" "$EXEC_LOG" || fail "codex pre-pass not invoked with --scan --since"
-grep -q "CAPTUREQWEN --scan --since 2 hours ago" "$EXEC_LOG" || fail "qwen pre-pass not invoked with --scan --since"
+grep -q "CAPTURECODEX --scan --since 2 hours ago" "$EXEC_LOG" || fail "codex pre-pass not invoked with --scan --since"
 grep -q "CAPTUREOPENCODE --scan --since 2 hours ago" "$EXEC_LOG" || fail "opencode pre-pass not invoked with --scan --since"
-grep -q "sweep prepass adapter=codex rc=0" "$LOG" || fail "codex pre-pass line missing"
-grep -q "sweep prepass adapter=qwen rc=1 boom" "$LOG" || fail "qwen pre-pass failure must be logged, not fatal"
+grep -q "sweep prepass adapter=codex rc=1 boom" "$LOG" || fail "codex pre-pass failure must be logged, not fatal"
 grep -q "sweep prepass adapter=opencode rc=0" "$LOG" || fail "opencode pre-pass line missing"
 grep -q "sweep prepass drain=ok" "$LOG" || fail "drain marker missing"
 grep -q "DERIVE .*-session-id sess-1" "$EXEC_LOG" || fail "failing adapter must not block the sweep derive"
 # Pre-pass must complete before any derive (fresh events must be selectable).
-[[ "$(grep -n 'CAPTUREQWEN' "$EXEC_LOG" | head -1 | cut -d: -f1)" -lt \
+[[ "$(grep -n 'CAPTUREOPENCODE' "$EXEC_LOG" | head -1 | cut -d: -f1)" -lt \
    "$(grep -n 'DERIVE' "$EXEC_LOG" | head -1 | cut -d: -f1)" ]] \
   || fail "pre-pass must run before session derivation"
 
@@ -261,7 +258,6 @@ MEMOIRE_DERIVE_NOTIFY=1 \
 MEMOIRE_DB= \
 MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
 MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/does-not-exist" \
-MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_DERIVE_KEY_ENV=HOME \
 bash "$SWEEP" || fail "sweep with missing adapter must exit 0"
@@ -276,7 +272,6 @@ MEMOIRE_DERIVE_NOTIFY=1 \
 MEMOIRE_DB= \
 MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
 MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/fake-capture-hang" \
-MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_CAPTURE_TIMEOUT=1 \
 MEMOIRE_DERIVE_KEY_ENV=HOME \
@@ -292,7 +287,6 @@ MEMOIRE_DERIVE_NOTIFY=1 \
 MEMOIRE_DB= \
 MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
 MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/fake-capture" \
-MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_DRAIN_TIMEOUT=abc \
 MEMOIRE_DERIVE_KEY_ENV=HOME \
@@ -317,12 +311,11 @@ MEMOIRE_DERIVE_NOTIFY=1 \
 MEMOIRE_DB= \
 MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
 MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/fake-capture-insert" \
-MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/fake-capture" \
 MEMOIRE_DERIVE_KEY_ENV=HOME \
 bash "$SWEEP" || fail "sweep must exit 0"
 grep -q "DERIVE .*-session-id sess-new" "$EXEC_LOG" || fail "session ingested by the pre-pass must be derived in the same tick"
-# Every sweep invocation above must override ALL THREE adapter bins — a missing
+# Every sweep invocation above must override BOTH adapter bins — a missing
 # override silently falls back to the real adapter against live user state
 # (ortho review 2026-07-13, MAJOR). Sentinel: the real adapters never run here.
 grep -q "memoire-capture-opencode.sh" "$LOG" && fail "real opencode adapter must never run inside this test"
@@ -339,7 +332,6 @@ env MEMOIRE_HOME="$WORK/home" \
   MEMOIRE_DB= \
   MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
   MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/fake-capture" \
-  MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/fake-capture" \
   MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/fake-capture" \
   MEMOIRE_DERIVE_KEY_ENV=HOME \
   bash "$SWEEP" || fail "sweep with intents must exit 0"
@@ -358,7 +350,6 @@ env MEMOIRE_HOME="$WORK/home" \
   FAKE_INTENTS_RC=1 \
   MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
   MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/fake-capture" \
-  MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/fake-capture" \
   MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/fake-capture" \
   MEMOIRE_DERIVE_KEY_ENV=HOME \
   bash "$SWEEP" || fail "sweep with failing intent list must exit 0"

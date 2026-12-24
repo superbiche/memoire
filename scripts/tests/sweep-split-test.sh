@@ -172,7 +172,6 @@ run_sweep() { # FAKE_MODE  (SCHEMA_OVERRIDE env, if set, becomes the
   MEMOIRE_SCHEMA_DIR="${SCHEMA_OVERRIDE:-}" \
   MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
   MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/noop-capture" \
-  MEMOIRE_CAPTURE_QWEN_BIN="$WORK/bin/noop-capture" \
   MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/noop-capture" \
   MEMOIRE_DERIVE_KEY_ENV=HOME \
   MEMOIRE_SWEEP_HOURS=99999999 \

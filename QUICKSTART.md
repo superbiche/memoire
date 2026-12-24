@@ -119,7 +119,6 @@ schedule them yourself (cron or a systemd timer, every few minutes):
 | Harness | Script | Notes |
 |---|---|---|
 | Codex | `scripts/memoire-capture-codex-rollout.sh --scan --tail` | reads `~/.codex/sessions` |
-| Qwen | `scripts/memoire-capture-qwen-rollout.sh --scan` | `--help` lists the options |
 | opencode | `scripts/memoire-capture-opencode.sh --scan` | needs the `sqlite3` CLI |
 | Pi | copy `scripts/pi-extension/memoire.js` to `~/.pi/agent/extensions/` | set `MEMOIRE_INJECT_SCRIPT` to this layout's `scripts/memoire-inject-claude.sh` |
 | anything else | `scripts/memoire-capture-text.sh` | text as an argument, `--text`, or piped on stdin |

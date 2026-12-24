@@ -325,8 +325,6 @@ and they fail open. Chapter 5 gives the lane per harness; the scripts are:
   `memoire-capture-tick.sh`, the ten-minute timer body.
 - **Codex** — `memoire-capture-codex.sh` and `memoire-capture-codex-rollout.sh`,
   with `memoire-capture-codex-tick.sh` as the timer body.
-- **Qwen** — `memoire-capture-qwen.sh`, `memoire-capture-qwen-rollout.sh` and the
-  tick.
 - **opencode** — `memoire-capture-opencode.sh` and its tick, with a plugin at
   `scripts/opencode-plugin/memoire.js`.
 - **Pi** — an extension at `scripts/pi-extension/memoire.js`.
