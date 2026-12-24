@@ -42,6 +42,10 @@ set -uo pipefail
 #   workdir      the work directory lives under $MEMOIRE_HOME/tmp, private, and
 #                a killed run's directory is removed by the next run; no
 #                conversation text reaches TMPDIR or /tmp
+#   signal       a SIGTERM to the adapter alone, while a child is slow (project
+#                resolver, classifier, queue writer), stops the run at once:
+#                exit 143, the child ended, the work directory removed, the
+#                cursor at the durable prefix, nothing queued on a guess
 #   jq-version   jq older than 1.7 ends the run with one log line when there
 #                is a file to read; with nothing to read the run exits 0
 #   redaction-key  the redaction key is created once per batch
@@ -705,6 +709,108 @@ t_order() {
 }
 
 # ============================================================================
+# signal - a stop signal ends the run at once, whatever child is at work
+# ============================================================================
+# The slow child writes its pid to $d/child, then would last 60 s. The signal goes
+# to the adapter alone (a group signal would end the child too, and hide a stop
+# that waits for it).
+sig_run() { # dir what KEY=VALUE... : start the adapter, stop it once the slow child is at work
+  local d="$1" what="$2" i child t0; shift 2
+  rm -f "$d/child"
+  env -u MEMOIRE_CAPTURE -u MEMOIRE_PROJECT HOME="$d/home" MEMOIRE_HOME="$d/mh" MEMOIRE_CAPTURE_CURSOR_DIR="$d/cur" \
+    MEMOIRE_QUEUE_BIN="$QUEUE_BIN" MEMOIRE_PROJECTS_REGISTRY="$WORK/registry.json" MEMOIRE_RESOLVE_PROJECT="$RESOLVER" \
+    TMPDIR="$d/tmp" SIG_CHILD="$d/child" "$@" bash "$ADAPTER" --tail --summary "$d/ss/rollout-s.jsonl" >"$d/out" 2>"$d/err" &
+  SIG_PID=$!
+  for ((i = 0; i < 1200; i++)); do
+    [[ -s "$d/child" ]] && break
+    kill -0 "$SIG_PID" 2>/dev/null || break
+    sleep 0.05
+  done
+  if [[ ! -s "$d/child" ]]; then
+    fail "signal: $what: the slow child never started: $(tail -2 "$d/err")"
+    kill -KILL "$SIG_PID" 2>/dev/null; wait "$SIG_PID" 2>/dev/null; return 1
+  fi
+  child="$(cat "$d/child")"
+  t0=$SECONDS
+  kill -TERM "$SIG_PID"
+  while kill -0 "$SIG_PID" 2>/dev/null && (( SECONDS - t0 < 20 )); do sleep 0.05; done
+  if kill -0 "$SIG_PID" 2>/dev/null; then
+    fail "signal: $what: 20 s after a SIGTERM the adapter still waits for its child"
+    kill -KILL "$SIG_PID" "$child" 2>/dev/null; wait "$SIG_PID" 2>/dev/null; return 1
+  fi
+  wait "$SIG_PID"; SIG_RC=$?
+  [[ "$SIG_RC" == 143 ]] || fail "signal: $what: want exit 143, got $SIG_RC: $(tail -2 "$d/err")"
+  kill -0 "$child" 2>/dev/null && { fail "signal: $what: the child is still running after the adapter"; kill -KILL "$child"; }
+  [[ "$(wd_runs "$d")" == 0 ]] || fail "signal: $what: the work directory is left"
+  [[ -z "$(ls -A "$d/tmp")" ]] || fail "signal: $what: files left in TMPDIR: $(ls -A "$d/tmp" | tr '\n' ' ')"
+  [[ -z "$(find "$d/cur" -name '*.tmp.*')" ]] || fail "signal: $what: a temporary cursor is left"
+  [[ "$(cut -f3,4 "$d/out")" == "0"$'\t'"1" ]] || fail "signal: $what: the summary must say stopped=1 and no failed file: $(cat "$d/out")"
+  grep -q 'failed at\|write failed\|scan failed\|unexpected EOF' "$d/err" && fail "signal: $what: a stop is not a failure: $(cat "$d/err")"
+  return 0
+}
+t_signal() {
+  local d f ref unsafe f0=$FAILURES mode
+  # bash up to 5.2 loses a trapped signal that is pending when it expands $(...), <(...) or >(...)
+  # (Fibery #3607, #3668). No trial hits that window every time, so the rule is checked on the text:
+  # none of the three once the trap is set, nor in a function defined before it.
+  grep -q '^trap on_signal TERM INT HUP$' "$ADAPTER" || fail "signal: the adapter does not set its signal trap on a line of its own"
+  unsafe="$(awk '/^trap on_signal TERM INT HUP$/ { on = 1; next } /^[[:space:]]*#/ { next }
+    !on && /^[a-z_]+\(\) *\{/ { fn = 1 }
+    { line = $0; gsub(/\$\(\(/, "", line) } (on || fn) && line ~ /\$\(|[<>]\(/ { print FNR ": " $0 }
+    /^\}/ || /^[a-z_]+\(\) *\{.*\}$/ { fn = 0 }' "$ADAPTER")"
+  [[ -z "$unsafe" ]] || fail "signal: use backquotes once the signal trap is set (see the comment at the trap): $(head -3 <<<"$unsafe")"
+
+  cat > "$WORK/bin/slow-resolver" <<STUB
+#!/usr/bin/env bash
+[[ "\$1" == "\$SIG_SLOW" ]] && { echo "\$\$" > "\$SIG_CHILD"; exec sleep 60; }
+exec "$RESOLVER" "\$@"
+STUB
+  mkdir -p "$WORK/sigpath"
+  cat > "$WORK/sigpath/jq" <<STUB
+#!/usr/bin/env bash
+[[ "\$*" == *"--argjson emit_from"* ]] && { echo "\$\$" > "\$SIG_CHILD"; exec sleep 60; }
+exec "$(command -v jq)" "\$@"
+STUB
+  # As the real writer does: the durable prefix (3 items) is printed, a TERM ends the batch with 143.
+  cat > "$WORK/bin/slow-queue" <<STUB
+#!/usr/bin/env bash
+args=("\$@"); batch="\${args[-1]}"
+(( \$(wc -l < "\$batch") > 1 )) || exec "$QUEUE_BIN" "\$@"
+head -n 3 "\$batch" > "\$batch.pre"; args[-1]="\$batch.pre"
+"$QUEUE_BIN" "\${args[@]}"
+trap 'kill "\$!"; exit 143' TERM
+echo "\$\$" > "\$SIG_CHILD"
+sleep 60 & wait
+STUB
+  chmod +x "$WORK/bin/slow-resolver" "$WORK/bin/slow-queue" "$WORK/sigpath/jq"
+
+  # 1. the resolver, at each of its two questions: the answer it did not give is not
+  # replaced by the basename (a wrong project) nor by "capture is on"
+  for mode in --capture-enabled --verbose; do
+    d="$(mkenv "signal-resolver$mode")"; gen_records th-sig 60 > "$d/ss/rollout-s.jsonl"
+    sig_run "$d" "resolver $mode" SIG_SLOW="$mode" MEMOIRE_RESOLVE_PROJECT="$WORK/bin/slow-resolver" || continue
+    [[ "$(qcount "$d")" == 0 ]] || fail "signal: resolver $mode: events were queued without the resolver's answer: $(qjson "$d" | jq -r .project | sort | uniq -c | tr '\n' ' ')"
+    [[ "$(cursor_count "$d")" == 0 ]] || fail "signal: resolver $mode: a cursor was written"
+  done
+  # 2. the classifier of a chunk: only the facts event is queued, the cursor does not move
+  d="$(mkenv signal-jq)"; f="$d/ss/rollout-s.jsonl"; gen_records th-sig 60 > "$f"
+  ref="$(fullpass_set "$f")"
+  if sig_run "$d" classifier PATH="$WORK/sigpath:$PATH"; then
+    [[ "$(qids "$d")" == "codex:th-sig:facts" ]] || fail "signal: classifier: want the facts event alone, got $(qcount "$d") items"
+    [[ "$(cursor_count "$d")" == 0 ]] || fail "signal: classifier: a cursor was written"
+  fi
+  # 3. the queue writer: the durable prefix is kept, the next run completes the set
+  d="$(mkenv signal-queue)"; f="$d/ss/rollout-s.jsonl"; gen_records th-sig 60 > "$f"
+  if sig_run "$d" "queue writer" MEMOIRE_QUEUE_BIN="$WORK/bin/slow-queue"; then
+    [[ "$(qcount "$d")" == 4 && "$(cursor_line "$d")" == 4 ]] \
+      || fail "signal: queue writer: want the facts and 3 records durable and the cursor at line 4, got $(qcount "$d") items, line '$(cursor_line "$d")'"
+    runad "$d" --tail "$f" >/dev/null 2>&1
+    [[ "$(qset "$d")" == "$ref" && "$(qcount "$d")" == "$(grep -c . <<<"$ref")" ]] || fail "signal: queue writer: the next run did not complete the set without a repeat"
+  fi
+  (( FAILURES == f0 )) && check "signal: a SIGTERM during a slow resolver, classifier or queue writer stops the run at once: exit 143, no child or temp file left, the cursor at the durable prefix"
+}
+
+# ============================================================================
 # token-count / metadata - mapping details
 # ============================================================================
 t_token_count() {
@@ -1316,7 +1422,7 @@ t_census() {
 }
 
 # ---- run -----------------------------------------------------------------------------
-for t in identity cursor_identity capture time attrib inherit admit text utf8 turn_tail turn_stuck partial_id write_failure segment bound kill term order workdir jq_version redaction_key queue_signal stale_temp token_count metadata prov_collision equiv census; do
+for t in identity cursor_identity capture time attrib inherit admit text utf8 turn_tail turn_stuck partial_id write_failure segment bound kill term order workdir jq_version redaction_key queue_signal stale_temp signal token_count metadata prov_collision equiv census; do
   want "$t" || want "${t%%_*}" || continue
   "t_$t"
 done

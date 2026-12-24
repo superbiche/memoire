@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
+# shellcheck disable=SC2006 # backquotes on purpose once the signal trap is set, see `trap on_signal`
 set -uo pipefail
 
 # liaison:D239 session-level kill switch: honored directly (not via the resolver) so
@@ -158,6 +159,13 @@ case "${MEMOIRE_CAPTURE:-}" in off|0|false) exit 0 ;; esac
 # that did not finish keeps its place at the next run and a large file cannot
 # starve the others for ever. --max-events N bounds a run the same way.
 #
+# Signals: TERM, INT and HUP stop the run at once, whether they reach the adapter
+# alone or its whole process group. The child at work (project resolver,
+# classifier, queue writer) gets a TERM; the queue writer aborts its batch and
+# prints the durable prefix, the cursor keeps that prefix, the work directory is
+# removed and the exit code is 143. Nothing computed by a child that the signal
+# may have cut short is used.
+#
 # Options:
 #   --scan                scan dirs (args, else sessions + archived dirs)
 #   --since SPEC          find -newermt cutoff for --scan (default "48 hours ago")
@@ -191,35 +199,6 @@ BATCH_SECONDS="${MEMOIRE_CODEX_BATCH_SECONDS:-20}"
 
 log() { printf 'memoire-capture-codex-rollout: %s\n' "$*" >&2; }
 usage() { sed -n '/^# Capture-all adapter/,/^# MEMOIRE_CAPTURE_CURSOR_DIR, MEMOIRE_HOME\./p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
-
-MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
-# Resolve a project id via the shared paths->id resolver (liaison:D238/D239),
-# fail-open to basename. Globals, not command substitution: root/source ride
-# the queue write for identity-conflict detection and a subshell drops them.
-memoire_resolve_v() {
-  local out
-  MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
-  if out="$("$RESOLVER" --verbose "$1" 2>/dev/null)" && [[ -n "$out" ]]; then
-    IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
-  fi
-  if [[ -z "$MRP_KEY" ]]; then
-    MRP_KEY="$(basename "$1" 2>/dev/null)" || MRP_KEY="$1"
-    MRP_ROOT="" MRP_SOURCE=""
-  fi
-}
-
-declare -A CAPTURE_OFF # per-cwd cache of the capture kill switch
-capture_off_cwd() {
-  local cwd="$1"
-  if [[ -z "${CAPTURE_OFF[$cwd]:-}" ]]; then
-    if [[ "$("$RESOLVER" --capture-enabled "$cwd" 2>/dev/null)" == "off" ]]; then
-      CAPTURE_OFF[$cwd]=1
-    else
-      CAPTURE_OFF[$cwd]=0
-    fi
-  fi
-  [[ "${CAPTURE_OFF[$cwd]}" == "1" ]]
-}
 
 SCAN=0
 TAIL=0
@@ -350,11 +329,82 @@ fi
 export TMPDIR="$WORKDIR"
 CH="$WORKDIR/chunk" CHJ="$WORKDIR/chunk.json" EV="$WORKDIR/events" PATHS="$WORKDIR/paths" QERR="$WORKDIR/qerr"
 ST_A="$WORKDIR/state.a" ST_B="$WORKDIR/state.b" META="$WORKDIR/meta" FACTS="$WORKDIR/facts"
+RESOLVED="$WORKDIR/resolved"
 STOP=0
+SIGNALS=0          # signals received: tells await that its `wait` was cut short
+CHILD=""           # the child that await is waiting for
 cleanup() { rm -rf -- "$WORKDIR"; }
-on_signal() { STOP=1; }
+on_signal() {
+  STOP=1
+  SIGNALS=$((SIGNALS + 1))
+  [[ -z "$CHILD" ]] || kill -TERM "$CHILD" 2>/dev/null
+}
 trap cleanup EXIT
+# FROM HERE ON, `...` AND NEVER $(...), <(...) OR >(...). To expand one of those
+# three, bash runs its parser on the text, and up to 5.2 the parser first runs
+# the traps of pending signals: the handler is then parsed as the inside of the
+# substitution and the stop is lost. Backquotes are delimited without the parser.
+# (The whole account is at the same place in memoire-capture-opencode.sh. The
+# signal test of tests/foreign/codex-rollout-capture.sh checks this rule.)
+#
+# AND A CHILD THAT MAY BE SLOW NEVER RUNS IN THE FOREGROUND, nor in a
+# substitution: bash runs a trap only once such a child has ended. It runs in the
+# background, its output in a file of the work directory, under `await`.
 trap on_signal TERM INT HUP
+
+# await PID -> the exit status of a background child. A stop signal is passed on
+# to the child as a TERM (by on_signal, or here when it came before CHILD was
+# set), and await still returns only once the child has ended: no job is left
+# behind and its output is complete.
+await() {
+  local n rc
+  CHILD="$1"
+  (( STOP == 0 )) || kill -TERM "$1" 2>/dev/null
+  while :; do
+    n="$SIGNALS"
+    wait "$1" 2>/dev/null; rc=$?   # (stderr: bash reports a child killed by a signal there)
+    [[ "$SIGNALS" == "$n" ]] && break   # else a signal cut it short: wait again for the child's own status
+  done
+  CHILD=""
+  return "$rc"
+}
+
+# --- project resolution ------------------------------------------------------------
+MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
+# Resolve a project id via the shared paths->id resolver (liaison:D238/D239),
+# fail-open to basename. Globals, not command substitution: root/source ride
+# the queue write for identity-conflict detection and a subshell drops them.
+# (6 and 9 are the locks of the run and of the file: not for the resolver's children.)
+# A resolver ended by a stop signal gives the basename too: the caller checks STOP.
+memoire_resolve_v() {
+  local out=""
+  MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
+  "$RESOLVER" --verbose "$1" >"$RESOLVED" 2>/dev/null 6>&- 9>&- &
+  if await "$!"; then
+    IFS= read -r out <"$RESOLVED"
+    IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
+  fi
+  if [[ -z "$MRP_KEY" ]]; then
+    MRP_KEY="`basename "$1" 2>/dev/null`" || MRP_KEY="$1"
+    MRP_ROOT="" MRP_SOURCE=""
+  fi
+}
+
+declare -A CAPTURE_OFF # per-cwd cache of the capture kill switch
+capture_off_cwd() { # (same remark: after a stop signal the answer is not one)
+  local cwd="$1" out=""
+  if [[ -z "${CAPTURE_OFF[$cwd]:-}" ]]; then
+    "$RESOLVER" --capture-enabled "$cwd" >"$RESOLVED" 2>/dev/null 6>&- 9>&- &
+    await "$!"   # exit 1 when capture is off: the answer is the text
+    IFS= read -r out <"$RESOLVED"
+    if [[ "$out" == "off" ]]; then
+      CAPTURE_OFF[$cwd]=1
+    else
+      CAPTURE_OFF[$cwd]=0
+    fi
+  fi
+  [[ "${CAPTURE_OFF[$cwd]}" == "1" ]]
+}
 
 # --- cursor plumbing (fail-open everywhere; shape from cc-transcripts) -------
 CURSORS_OK=1
@@ -366,20 +416,20 @@ cursor_dir_ready() {
   [[ -d "$CURSOR_DIR" && -w "$CURSOR_DIR" ]] && return 0
   mkdir -p "$CURSOR_DIR" 2>/dev/null || { CURSORS_OK=0; log "cursor dir unusable: $CURSOR_DIR"; return 1; }
   chmod 700 "$CURSOR_DIR" 2>/dev/null
-  chmod 700 "$(dirname "$CURSOR_DIR")" 2>/dev/null
+  chmod 700 "`dirname "$CURSOR_DIR"`" 2>/dev/null
   [[ -w "$CURSOR_DIR" ]] || { CURSORS_OK=0; log "cursor dir not writable: $CURSOR_DIR"; return 1; }
   return 0
 }
 
 abs_path() {
   local p="$1" r
-  if r="$(readlink -f -- "$p" 2>/dev/null)" && [[ -n "$r" ]]; then printf '%s' "$r"; return 0; fi
+  if r="`readlink -f -- "$p" 2>/dev/null`" && [[ -n "$r" ]]; then printf '%s' "$r"; return 0; fi
   case "$p" in /*) printf '%s' "$p" ;; *) printf '%s/%s' "$PWD" "$p" ;; esac
 }
 
 SESSIONS_ABS="" ARCHIVED_ABS=""
-[[ -n "$SESSIONS_DIR" ]] && SESSIONS_ABS="$(abs_path "$SESSIONS_DIR")"
-[[ -n "$ARCHIVED_DIR" ]] && ARCHIVED_ABS="$(abs_path "$ARCHIVED_DIR")"
+[[ -n "$SESSIONS_DIR" ]] && SESSIONS_ABS="`abs_path "$SESSIONS_DIR"`"
+[[ -n "$ARCHIVED_DIR" ]] && ARCHIVED_ABS="`abs_path "$ARCHIVED_DIR"`"
 
 # Absolute byte offset of the end of the last COMPLETE line inside
 # [start, size): walk backwards in windows so one huge line never forces a
@@ -391,11 +441,11 @@ last_line_end() { # file start size
     from=$(( end - w ))
     (( from < start )) && from="$start"
     len=$(( end - from ))
-    n="$(tail -c "+$((from + 1))" -- "$f" 2>/dev/null | head -c "$len" | wc -l 2>/dev/null)"
+    n="`tail -c "+$((from + 1))" -- "$f" 2>/dev/null | head -c "$len" | wc -l 2>/dev/null`"
     n="${n//[^0-9]/}"
     if [[ -n "$n" ]] && (( n > 0 )); then
-      bytes="$(tail -c "+$((from + 1))" -- "$f" 2>/dev/null | head -c "$len" \
-        | head -n "$n" | wc -c 2>/dev/null)"
+      bytes="`tail -c "+$((from + 1))" -- "$f" 2>/dev/null | head -c "$len" \
+        | head -n "$n" | wc -c 2>/dev/null`"
       bytes="${bytes//[^0-9]/}"
       if [[ -n "$bytes" ]]; then printf '%s' "$(( from + bytes ))"; return 0; fi
     fi
@@ -408,7 +458,7 @@ last_line_end() { # file start size
 at_line_start() {
   local f="$1" off="$2" b
   (( off == 0 )) && return 0
-  b="$(tail -c "+$off" -- "$f" 2>/dev/null | head -c 1 | od -An -tx1 | tr -d ' \n')"
+  b="`tail -c "+$off" -- "$f" 2>/dev/null | head -c 1 | od -An -tx1 | tr -d ' \n'`"
   [[ "$b" == "0a" ]]
 }
 
@@ -640,7 +690,7 @@ file_id_for() { # file dev inode
   [[ "$2" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] || return 0
   fsid="${FSID_BY_DEV[$2]-}"
   if [[ -z "$fsid" ]]; then
-    fsid="$(stat -f -c '%i' -- "$1" 2>/dev/null)" || fsid=""
+    fsid="`stat -f -c '%i' -- "$1" 2>/dev/null`" || fsid=""
     [[ "$fsid" =~ ^[0-9a-f]+$ && "$fsid" =~ [1-9a-f] ]] || fsid="-"
     FSID_BY_DEV[$2]="$fsid"
   fi
@@ -649,8 +699,8 @@ file_id_for() { # file dev inode
 
 span_sha() { # file start len
   local s
-  s="$(dd if="$1" iflag=skip_bytes,count_bytes skip="$2" count="$3" bs=4096 status=none 2>/dev/null \
-    | sha256sum 2>/dev/null)" || return 1
+  s="`dd if="$1" iflag=skip_bytes,count_bytes skip="$2" count="$3" bs=4096 status=none 2>/dev/null \
+    | sha256sum 2>/dev/null`" || return 1
   [[ "${s%% *}" =~ ^[0-9a-f]{64}$ ]] || return 1
   printf '%s' "${s%% *}"
 }
@@ -670,8 +720,8 @@ cursor_matches() { # file size inode
     if ! (( $2 == CUR_OFFSET )) || [[ -z "$FILE_ID" || "$CUR_FILE_ID" != "$FILE_ID" ]]; then
       local ts=$(( CUR_OFFSET > HEAD_MAX ? CUR_OFFSET - HEAD_MAX : 0 ))
       (( CUR_HEAD_LEN <= CUR_OFFSET )) || return 1
-      [[ "$(span_sha "$1" 0 "$CUR_HEAD_LEN")" == "$CUR_HEAD_SHA" ]] || return 1
-      [[ "$(span_sha "$1" "$ts" "$(( CUR_OFFSET - ts ))")" == "$CUR_TAIL_SHA" ]] || return 1
+      [[ "`span_sha "$1" 0 "$CUR_HEAD_LEN"`" == "$CUR_HEAD_SHA" ]] || return 1
+      [[ "`span_sha "$1" "$ts" "$(( CUR_OFFSET - ts ))"`" == "$CUR_TAIL_SHA" ]] || return 1
       [[ "$CUR_FILE_ID" == "$FILE_ID" ]] || CUR_STALE=1
     fi
     HEAD_LEN="$CUR_HEAD_LEN" HEAD_SHA="$CUR_HEAD_SHA" TAIL_AT="$CUR_OFFSET" TAIL_SHA="$CUR_TAIL_SHA"
@@ -702,16 +752,16 @@ write_cursor() {
   want=$(( $1 < HEAD_MAX ? $1 : HEAD_MAX ))
   if [[ "$HEAD_LEN" != "$want" || -z "$HEAD_SHA" ]]; then
     HEAD_LEN="" HEAD_SHA=""
-    HEAD_SHA="$(span_sha "$file_abs" 0 "$want")" || return 1
+    HEAD_SHA="`span_sha "$file_abs" 0 "$want"`" || return 1
     HEAD_LEN="$want"
   fi
   if [[ "$TAIL_AT" != "$1" || -z "$TAIL_SHA" ]]; then
     TAIL_AT="" TAIL_SHA=""
     ts=$(( $1 > HEAD_MAX ? $1 - HEAD_MAX : 0 ))
-    TAIL_SHA="$(span_sha "$file_abs" "$ts" "$(( $1 - ts ))")" || return 1
+    TAIL_SHA="`span_sha "$file_abs" "$ts" "$(( $1 - ts ))"`" || return 1
     TAIL_AT="$1"
   fi
-  tmp="$(mktemp "$cursor_path.tmp.XXXXXX" 2>/dev/null)" || return 1
+  tmp="`mktemp "$cursor_path.tmp.XXXXXX" 2>/dev/null`" || return 1
   printf '{"v":2,"offset":%s,"line":%s,"settled":%s,"file_id":"%s","head_len":%s,"head_sha":"%s","tail_sha":"%s","dev_inode":"%s","thread_id":%s,"file":%s,"open_turns":%s,"updated_at":"%(%Y-%m-%dT%H:%M:%S%z)T"}\n' \
     "$1" "$2" "$4" "$FILE_ID" "$HEAD_LEN" "$HEAD_SHA" "$TAIL_SHA" "$file_devinode" "$THREAD_JSON" "$FILE_JSON" "$3" -1 >"$tmp" 2>/dev/null \
     && chmod 600 "$tmp" 2>/dev/null \
@@ -725,9 +775,9 @@ queue_batch() {
   local file="$1" qrc
   : >"$PATHS"
   "$QUEUE_BIN" -project "$CUR_PROJECT" -session-id "$CUR_THREAD" -source-adapter codex-cli \
-    -cwd "$CUR_CWD" ${CUR_ROOTARGS[@]+"${CUR_ROOTARGS[@]}"} -batch-file "$file" >"$PATHS" 2>"$QERR"
-  qrc=$?
-  WROTE="$(wc -l <"$PATHS" 2>/dev/null)"
+    -cwd "$CUR_CWD" ${CUR_ROOTARGS[@]+"${CUR_ROOTARGS[@]}"} -batch-file "$file" >"$PATHS" 2>"$QERR" &
+  await "$!"; qrc=$?
+  WROTE="`wc -l <"$PATHS" 2>/dev/null`"
   WROTE="${WROTE//[^0-9]/}"
   [[ -n "$WROTE" ]] || WROTE=0
   return "$qrc"
@@ -740,13 +790,24 @@ dry_print() { # events-file
 
 CUR_PROJECT="" CUR_THREAD="" CUR_CWD="" CUR_ROOTARGS=()
 
+# A stop signal before the chunk loop: what the helpers of this file returned may
+# come from a killed process, so nothing is queued and the cursor stays.
+stop_before_chunks() { # file locked
+  (( STOP == 1 )) || return 1
+  stopped=1
+  [[ "$2" == "1" ]] && exec 9>&-
+  log "${1##*/}: stopped on a signal before its first chunk"
+  return 0
+}
+
 process_file() {
   local file="$1"
   local file_abs file_size="" file_mtime="" file_dev="" file_ino="" file_devinode="" cursor_path="" locked=0 stuck=false
-  file_abs="$(abs_path "$file")"
-  read -r file_size file_mtime file_dev file_ino < <(stat -c '%s %Y %d %i' -- "$file" 2>/dev/null) || true
+  file_abs="`abs_path "$file"`"
+  read -r file_size file_mtime file_dev file_ino <<<"`stat -c '%s %Y %d %i' -- "$file" 2>/dev/null`"
+  if stop_before_chunks "$file" 0; then return 0; fi
   if [[ ! "$file_size" =~ ^[0-9]+$ || ! "$file_mtime" =~ ^[0-9]+$ ]]; then
-    log "$(basename "$file"): stat failed, skipped"
+    log "${file##*/}: stat failed, skipped"
     return 1
   fi
   [[ "$file_dev" =~ ^[0-9]+$ && "$file_ino" =~ ^[0-9]+$ ]] && file_devinode="$file_dev:$file_ino"
@@ -757,34 +818,34 @@ process_file() {
   local c_off=0 c_line=0 c_di="" c_settled=0 c_amin="" c_partials='{}' c_opens='[]' have_cursor=0
   local c_fid="" c_hl="" c_hs="" c_ts=""
   if [[ "$DRY_RUN" == "0" ]] && cursor_dir_ready; then
-    cursor_path="$CURSOR_DIR/$(printf '%s' "$file_abs" | sha256sum | cut -d' ' -f1).json"
+    cursor_path="$CURSOR_DIR/`printf '%s' "$file_abs" | sha256sum | cut -d' ' -f1`.json"
     # Sibling lock: the cursor itself is replaced by mv (cc-transcripts).
     if touch "$cursor_path.lock" 2>/dev/null && exec 9>"$cursor_path.lock"; then
       if flock -n 9 2>/dev/null; then
         locked=1
       else
         exec 9>&-
-        log "$(basename "$file"): skipped=locked"
+        log "${file##*/}: skipped=locked"
         return 0
       fi
     else
-      log "$(basename "$file"): cursor lock unavailable, no cursor"
+      log "${file##*/}: cursor lock unavailable, no cursor"
       cursor_path=""
     fi
   fi
 
   local adopted=0 twin twin_cursor
   if [[ "$TAIL" == "1" && -n "$cursor_path" && ! -e "$cursor_path" ]] \
-     && twin="$(moved_twin "$file_abs")" && [[ ! -e "$twin" ]]; then
-    twin_cursor="$CURSOR_DIR/$(printf '%s' "$twin" | sha256sum | cut -d' ' -f1).json"
+     && twin="`moved_twin "$file_abs"`" && [[ ! -e "$twin" ]]; then
+    twin_cursor="$CURSOR_DIR/`printf '%s' "$twin" | sha256sum | cut -d' ' -f1`.json"
     [[ -r "$twin_cursor" ]] && mv -f -- "$twin_cursor" "$cursor_path" 2>/dev/null && adopted=1
   fi
 
   # The cheap idle check comes before any parsing: a file with nothing new and
   # nothing to settle costs one read of the cursor.
   if [[ "$TAIL" == "1" && -n "$cursor_path" && -r "$cursor_path" ]]; then
-    local raw
-    raw="$(<"$cursor_path")"
+    local raw=""
+    IFS= read -r raw <"$cursor_path"   # one line, no process: this is the whole cost of an idle file
     local r_off="" r_fid="" r_settled=0 r_empty=0
     [[ "$raw" =~ \"offset\":([0-9]+) ]] && r_off="${BASH_REMATCH[1]}"
     [[ "$raw" =~ \"settled\":([0-9]+) ]] && r_settled="${BASH_REMATCH[1]}"
@@ -809,6 +870,7 @@ process_file() {
           payload: ($p + {parent_thread_id: ($p.parent_thread_id // null), thread_id: $t, rollout_file: $rel,
                           inherited_ordinal_range: [0, $s], inherited_record_count: $s})} | tojson) + "\n"
     ' >"$META" 2>/dev/null && meta_ok=1
+  if stop_before_chunks "$file" "$locked"; then return 0; fi
   local thread_id cwd ssto meta_ts THREAD_JSON
   IFS=$'\x1f' read -r thread_id cwd ssto meta_ts THREAD_JSON <"$META"
   if [[ "$meta_ok" != 1 || -z "$thread_id" ]]; then
@@ -818,16 +880,21 @@ process_file() {
   fi
   [[ "$ssto" =~ ^[0-9]+$ ]] || ssto=0
   if [[ -z "$meta_ts" ]]; then
-    meta_ts="$(date -u -d "@$file_mtime" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+    meta_ts="`date -u -d "@$file_mtime" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null`"
   fi
   tail -n +2 "$META" >"$FACTS"
   CUR_THREAD="$thread_id"
   CUR_CWD="$cwd"
   local rel="${file/#$HOME/\~}" FILE_JSON
-  FILE_JSON="$(jq -nr --arg f "$file_abs" '$f | tojson' 2>/dev/null)" || FILE_JSON=''
+  FILE_JSON="`jq -nr --arg f "$file_abs" '$f | tojson' 2>/dev/null`" || FILE_JSON=''
   [[ -n "$FILE_JSON" ]] || FILE_JSON='""'
 
-  if [[ -n "$cwd" ]] && capture_off_cwd "$cwd"; then
+  # A resolver cut short says neither "capture off" nor the project: the stop is
+  # looked at after each of the two, before the answer is used.
+  local cwd_off=0
+  if [[ -n "$cwd" ]] && capture_off_cwd "$cwd"; then cwd_off=1; fi
+  if stop_before_chunks "$file" "$locked"; then return 0; fi
+  if (( cwd_off == 1 )); then
     log "skip (capture off): $file"
     [[ "$locked" == "1" ]] && exec 9>&-
     return 0
@@ -838,17 +905,18 @@ process_file() {
     memoire_resolve_v "${cwd:-unknown}"
     CUR_PROJECT="$MRP_KEY"
   fi
+  if stop_before_chunks "$file" "$locked"; then return 0; fi
   CUR_ROOTARGS=()
   [[ -n "$MRP_ROOT" ]] && CUR_ROOTARGS=(-project-root "$MRP_ROOT" -project-source "$MRP_SOURCE")
 
   # --- where to start ---------------------------------------------------------
   if [[ "$TAIL" == "1" && "$have_cursor" == "1" ]]; then
     local row
-    row="$(jq -j '[(.offset // 0), (.line // 0), (.dev_inode // ""), (.settled // 0),
+    row="`jq -j '[(.offset // 0), (.line // 0), (.dev_inode // ""), (.settled // 0),
                    ((.open_turns // []) | map(.l) | min // ""),
                    ((.open_turns // []) | map(select(.p != null) | {key: (.l | tostring), value: .p}) | from_entries | tojson),
                    ((.open_turns // []) | tojson), (.file_id // ""), (.head_len // ""), (.head_sha // ""), (.tail_sha // "")]
-                  | map(tostring) | join("\u001f")' "$cursor_path" 2>/dev/null)"
+                  | map(tostring) | join("\u001f")' "$cursor_path" 2>/dev/null`"
     if [[ -n "$row" ]]; then
       IFS=$'\x1f' read -r c_off c_line c_di c_settled c_amin c_partials c_opens c_fid c_hl c_hs c_ts <<<"$row"
     fi
@@ -857,26 +925,28 @@ process_file() {
   if ! [[ "$c_off" =~ ^[0-9]+$ && "$c_line" =~ ^[0-9]+$ && "$c_settled" =~ ^[0-9]+$ ]] \
      || ! cursor_matches "$file" "$file_size" "$file_ino" \
      || ! at_line_start "$file" "$c_off"; then
+    if stop_before_chunks "$file" "$locked"; then return 0; fi
     # Cursorless, rewritten, truncated, or damaged: a full pass from line 0.
     if [[ "$have_cursor" == "1" ]]; then
-      log "$(basename "$file"): cursor does not match the file, full pass"
+      log "${file##*/}: cursor does not match the file, full pass"
       rescans=$((rescans + 1))
     fi
     c_off=0 c_line=0 c_amin="" c_partials='{}' c_opens='[]' CUR_STALE=0 HEAD_LEN="" HEAD_SHA="" TAIL_AT="" TAIL_SHA=""
   fi
   (( adopted == 1 )) && CUR_STALE=1
   local range_end
-  range_end="$(last_line_end "$file" "$c_off" "$file_size")"
+  range_end="`last_line_end "$file" "$c_off" "$file_size"`"
   local a_line="$c_line" a_off="$c_off"
   if [[ "$c_amin" =~ ^[0-9]+$ ]] && (( c_amin < c_line )); then
     a_line="$c_amin"
-    a_off="$(head -n "$a_line" -- "$file" 2>/dev/null | wc -c)"
+    a_off="`head -n "$a_line" -- "$file" 2>/dev/null | wc -c`"
     a_off="${a_off//[^0-9]/}"
     if [[ -z "$a_off" ]] || ! at_line_start "$file" "$a_off"; then
       a_line=0 a_off=0 c_off=0 c_line=0 c_partials='{}' c_opens='[]'
-      range_end="$(last_line_end "$file" 0 "$file_size")"
+      range_end="`last_line_end "$file" 0 "$file_size"`"
     fi
   fi
+  if stop_before_chunks "$file" "$locked"; then return 0; fi
   local idle_eval=0
   if (( range_end <= c_off )); then
     # Nothing new. Still worth a pass when open turns wait for the stuck rule.
@@ -884,7 +954,7 @@ process_file() {
       idle_eval=1
     else
       if [[ "$CUR_STALE" == "1" ]]; then
-        write_cursor "$c_off" "$c_line" "$c_opens" "$c_settled" || log "$(basename "$file"): cursor write failed"
+        write_cursor "$c_off" "$c_line" "$c_opens" "$c_settled" || log "${file##*/}: cursor write failed"
       fi
       [[ "$locked" == "1" ]] && exec 9>&-
       return 0
@@ -897,9 +967,11 @@ process_file() {
     if [[ "$DRY_RUN" == "1" ]]; then
       dry_print "$FACTS"
     elif ! queue_batch "$FACTS" || (( WROTE != 1 )); then
+      events_run=$((events_run + WROTE))
+      if stop_before_chunks "$file" "$locked"; then return 0; fi
       failed_events=$((failed_events + 1))
       [[ "$locked" == "1" ]] && exec 9>&-
-      log "$(basename "$file"): queue write failed (thread facts)"
+      log "${file##*/}: queue write failed (thread facts)"
       return 1
     else
       events_run=$((events_run + 1))
@@ -915,33 +987,37 @@ process_file() {
     if time_up; then stopped=1; break; fi
     t0=$SECONDS
     tail -c "+$((cur_off + 1))" -- "$file" 2>/dev/null | head -c "$((range_end - cur_off))" | head -n "$chunk_lines" >"$CH"
-    ch_size="$(stat -c '%s' "$CH" 2>/dev/null)"
-    [[ "$ch_size" =~ ^[0-9]+$ ]] && (( ch_size > 0 )) || { log "$(basename "$file"): read failed at byte $cur_off"; failed=1; break; }
+    ch_size="`stat -c '%s' "$CH" 2>/dev/null`"
+    json_lines <"$CH" >"$CHJ"
+    # A chunk cut short by the signal would move the cursor past records never read.
+    if (( STOP == 1 )); then stopped=1; break; fi
+    [[ "$ch_size" =~ ^[0-9]+$ ]] && (( ch_size > 0 )) || { log "${file##*/}: read failed at byte $cur_off"; failed=1; break; }
     is_final=false
     (( cur_off + ch_size >= range_end )) && is_final=true
-    json_lines <"$CH" >"$CHJ"
     jq -n -c --slurpfile sin "$st_in" \
       --arg thread "$thread_id" --arg rel "$rel" --arg mts "$meta_ts" \
       --argjson ssto "$ssto" --argjson baseln "$cur_line" --argjson emit_from "$c_line" \
       --argjson final "$is_final" --argjson stuck "$stuck" --argjson partials "$c_partials" \
-      "$JQ_CHUNK" "$CHJ" >"$EV" 2>"$st_out"
+      "$JQ_CHUNK" "$CHJ" >"$EV" 2>"$st_out" &
+    await "$!"
     local jqrc=$?
+    if (( STOP == 1 )); then stopped=1; break; fi
     if (( jqrc != 0 )); then
-      if (( STOP == 1 )); then stopped=1; break; fi
-      log "$(basename "$file"): record scan failed (rc=$jqrc) at line $cur_line; cursor not advanced"
+      log "${file##*/}: record scan failed (rc=$jqrc) at line $cur_line; cursor not advanced"
       failed=1
       break
     fi
     IFS= read -r summary <"$st_out"
     if ! [[ "$summary" =~ ^\{\"ln\":([0-9]+),\"open\":(\[.*\])\}$ ]]; then
-      log "$(basename "$file"): classifier state unreadable at line $cur_line; cursor not advanced"
+      log "${file##*/}: classifier state unreadable at line $cur_line; cursor not advanced"
       failed=1
       break
     fi
     new_line="${BASH_REMATCH[1]}"
     local new_open="${BASH_REMATCH[2]}"
-    n_ev="$(wc -l <"$EV")"
+    n_ev="`wc -l <"$EV"`"
     n_ev="${n_ev//[^0-9]/}"
+    if (( STOP == 1 )); then stopped=1; break; fi   # (a count cut short would read as "no event")
     new_off=$((cur_off + ch_size))
     local settled_val=0
     if [[ "$is_final" == true && "$stuck" == true ]]; then settled_val="$file_mtime"; fi
@@ -955,21 +1031,21 @@ process_file() {
         if (( qrc != 0 || WROTE != n_ev )); then
           # Only the durable prefix counts. The cursor moves to the last
           # complete record whose events are all inside it.
-          failed_events=$((failed_events + n_ev - WROTE))
           events_run=$((events_run + WROTE))
           if (( WROTE > 0 )); then
             local pre pl pnl poff
-            pre="$(head -n "$WROTE" "$EV" | jq -c -n 'reduce inputs as $e (null; if $e._x == 1 then {l: $e._l, o: $e._open} else . end)' 2>/dev/null)"
+            pre="`head -n "$WROTE" "$EV" | jq -c -n 'reduce inputs as $e (null; if $e._x == 1 then {l: $e._l, o: $e._open} else . end)' 2>/dev/null`"
             if [[ "$pre" =~ ^\{\"l\":([0-9]+),\"o\":(\[.*\])\}$ ]]; then
               pl="${BASH_REMATCH[1]}"
-              poff="$(head -n "$((pl - cur_line))" "$CH" | wc -c)"
+              poff="`head -n "$((pl - cur_line))" "$CH" | wc -c`"
               poff="${poff//[^0-9]/}"
               [[ -n "$poff" ]] && write_cursor "$((cur_off + poff))" "$pl" "${BASH_REMATCH[2]}" 0
             fi
           fi
           if (( STOP == 1 )); then stopped=1; else
             failed=1
-            log "$(basename "$file"): queue write failed after $WROTE of $n_ev events of the chunk at line $cur_line: $(head -c 300 "$QERR" 2>/dev/null | tr '\n' ' ')"
+            failed_events=$((failed_events + n_ev - WROTE))
+            log "${file##*/}: queue write failed after $WROTE of $n_ev events of the chunk at line $cur_line: `head -c 300 "$QERR" 2>/dev/null | tr '\n' ' '`"
           fi
           break
         fi
@@ -979,7 +1055,7 @@ process_file() {
     # Cursor after every chunk that got past the old cursor, queued events, or
     # settled a stuck evaluation (so an idle file is not replayed every tick).
     if (( new_line > c_line || n_ev > 0 || settled_val != c_settled )); then
-      write_cursor "$new_off" "$new_line" "$new_open" "$settled_val" || log "$(basename "$file"): cursor write failed"
+      write_cursor "$new_off" "$new_line" "$new_open" "$settled_val" || (( STOP == 1 )) || log "${file##*/}: cursor write failed"
     fi
     tmpst="$st_in"; st_in="$st_out"; st_out="$tmpst"
     cur_off=$new_off
@@ -996,18 +1072,18 @@ process_file() {
   [[ "$locked" == "1" ]] && exec 9>&-
 
   if (( failed == 1 )); then
-    log "$(basename "$file"): stopped at line $cur_line"
+    log "${file##*/}: stopped at line $cur_line"
     return 1
   fi
   if (( stopped == 1 )); then
     local left
-    left="$(tail -c "+$((cur_off + 1))" -- "$file" 2>/dev/null | head -c "$((range_end - cur_off))" | wc -l)"
+    left="`tail -c "+$((cur_off + 1))" -- "$file" 2>/dev/null | head -c "$((range_end - cur_off))" | wc -l`"
     left="${left//[^0-9]/}"
     lines_left=$(( lines_left + ${left:-0} ))
-    log "$(basename "$file"): bound reached at line $cur_line, ${left:-0} lines left"
+    log "${file##*/}: bound reached at line $cur_line, ${left:-0} lines left"
     return 0
   fi
-  log "$(basename "$file"): thread=$CUR_THREAD project=$CUR_PROJECT events=$((events_run - start_events)) line=$cur_line"
+  log "${file##*/}: thread=$CUR_THREAD project=$CUR_PROJECT events=$((events_run - start_events)) line=$cur_line"
   return 0
 }
 
