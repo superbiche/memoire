@@ -7,3 +7,7 @@
 89cc4264d1756f5436e9c925127a2ec3c091c113:services/api/internal/redactderived/redactderived_pg_test.go:gitlab-pat:224
 89cc4264d1756f5436e9c925127a2ec3c091c113:services/api/internal/sweep/sweep_contract_test.go:jwt:518
 89cc4264d1756f5436e9c925127a2ec3c091c113:tests/foreign/redaction-smoke.sh:generic-api-key:152
+# Reviewed fixture (synthetic): in t_hub() of capture-health-test.sh, a made-up
+# bearer that the test sends to its own loopback stub and asserts is printed
+# nowhere.
+03230b6ff32ae505b1cf2f551b3b2d8dad1e934c:scripts/tests/capture-health-test.sh:generic-api-key:321
