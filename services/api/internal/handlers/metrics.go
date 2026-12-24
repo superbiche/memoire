@@ -199,6 +199,7 @@ func (h Handler) renderMetrics() string {
 
 	fmt.Fprintf(&b, "# HELP memoire_search_engine_info Active lexical search engine as a one-hot label (fts5 | bm25 | tsvector).\n# TYPE memoire_search_engine_info gauge\nmemoire_search_engine_info{engine=\"%s\"} 1\n",
 		escapeLabel(h.store.SearchEngine()))
+	boolGauge("memoire_search_probe_ok", fmt.Sprintf("1 when the last active probe search on the lexical engine succeeded (no hits included), 0 when it failed or exceeded %ds (TTL-cached, %ds).", int(searchProbeTimeout.Seconds()), int(searchProbeTTL.Seconds())), h.probe.healthy())
 	boolGauge("memoire_vector_lane_on", "1 when the pgvector lane is available (D218).", h.store.VectorLane() == "pgvector")
 	boolGauge("memoire_hybrid_search_on", "1 when hybrid search is the deployment default (D218 session B).", h.store.HybridState() == "on")
 	counter("memoire_hybrid_fail_open_total", "Hybrid searches that fell open to FTS-only because the embed lane failed (in-process; resets on restart).", h.store.HybridFailOpenTotal())

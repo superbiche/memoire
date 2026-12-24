@@ -22,6 +22,7 @@ import (
 	"memoire/services/api/internal/config"
 	"memoire/services/api/internal/db"
 	"memoire/services/api/internal/queuewriter"
+	"memoire/services/api/internal/redact"
 )
 
 type Handler struct {
@@ -31,6 +32,9 @@ type Handler struct {
 	// metrics is the /metrics TTL cache for the two expensive series; a
 	// pointer so every by-value Handler copy shares the one cache.
 	metrics *metricsCache
+	// probe is the cached active search check behind memoire_search_probe_ok;
+	// a pointer for the same reason as metrics.
+	probe *searchProbe
 	// reads counts read routes and the age of what they return (L0009);
 	// a pointer for the same reason as metrics.
 	reads *readTelemetry
@@ -43,7 +47,7 @@ func New(cfg config.Config, store *db.Store, logger *slog.Logger) Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return Handler{cfg: cfg, store: store, logger: logger, metrics: newMetricsCache(store), reads: newReadTelemetry()}
+	return Handler{cfg: cfg, store: store, logger: logger, metrics: newMetricsCache(store), probe: newSearchProbe(store, logger), reads: newReadTelemetry()}
 }
 
 // healthStoreTimeout bounds EACH store read behind /v1/health. The liveness
@@ -281,12 +285,26 @@ func (h Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := queuewriter.WriteBytes(r.Context(), h.cfg, "http", body)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+		writeError(w, queueWriteStatus(err), err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"queued": true, "queue_id": res.Name})
 }
 
+// queueWriteStatus tells a producer whether sending the same event again can
+// work: 422 when the event itself is refused (nested too deep for the
+// redaction walk, which fails closed), 500 when this machine could not write
+// it (disk, redaction key).
+func queueWriteStatus(err error) int {
+	if errors.Is(err, redact.ErrDepth) {
+		return http.StatusUnprocessableEntity
+	}
+	return http.StatusInternalServerError
+}
+
+// CreateEventBatch queues each event on its own: one that cannot be queued is
+// listed in rejected, with its index in the request and the status
+// POST /v1/events would have answered for it, and the others stay queued.
 func (h Handler) CreateEventBatch(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Events []json.RawMessage `json:"events"`
@@ -300,7 +318,7 @@ func (h Handler) CreateEventBatch(w http.ResponseWriter, r *http.Request) {
 	for i, event := range body.Events {
 		res, err := queuewriter.WriteBytes(r.Context(), h.cfg, "http-batch", event)
 		if err != nil {
-			rejected = append(rejected, map[string]any{"index": i, "reason": err.Error()})
+			rejected = append(rejected, map[string]any{"index": i, "reason": err.Error(), "status": queueWriteStatus(err)})
 			continue
 		}
 		queued = append(queued, res.Name)

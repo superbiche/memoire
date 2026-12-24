@@ -27,6 +27,7 @@ import (
 
 	"memoire/services/api/internal/config"
 	"memoire/services/api/internal/db"
+	"memoire/services/api/internal/queuefile"
 	"memoire/services/api/internal/redact"
 )
 
@@ -43,7 +44,7 @@ func Write(ctx context.Context, cfg config.Config, in db.EventInput) (Result, er
 	if err != nil {
 		return Result{}, err
 	}
-	return writePendingBytes(cfg, in.SourceAdapter, body)
+	return writePendingBytes(cfg, in.SourceAdapter, cfg.QueueLive, body)
 }
 
 // prepareBody turns an event input into the queue item bytes: defaults,
@@ -306,7 +307,7 @@ func WriteBytes(ctx context.Context, cfg config.Config, sourceAdapter string, bo
 			body = []byte(redacted)
 		}
 	}
-	return writePendingBytes(cfg, sourceAdapter, body)
+	return writePendingBytes(cfg, sourceAdapter, false, body)
 }
 
 // redactorFor builds the keyed Redactor for markers that resist offline
@@ -468,8 +469,8 @@ func annotateRedactions(meta json.RawMessage, hits []redact.Hit) json.RawMessage
 	})
 }
 
-func writePendingBytes(cfg config.Config, sourceAdapter string, body []byte) (Result, error) {
-	name := queueFileName(sourceAdapter, body)
+func writePendingBytes(cfg config.Config, sourceAdapter string, live bool, body []byte) (Result, error) {
+	name := queueFileNameAt(nextStamp(), sourceAdapter, live, body)
 	finalPath := filepath.Join(cfg.Queue.Pending, name)
 	tmpPath := filepath.Join(cfg.Queue.Pending, "."+name+".tmp")
 
@@ -538,11 +539,23 @@ func ReadJSONObjectFile(path string, field string) (json.RawMessage, error) {
 
 var filenamePartRE = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 
-func queueFileName(sourceAdapter string, body []byte) string {
-	return queueFileNameAt(time.Now().UnixMilli(), sourceAdapter, body)
+var lastStamp atomic.Int64
+
+// nextStamp is the millisecond stamp of a single-item name, strictly
+// increasing inside the process. Consumers read the queue in name order, and
+// a POST /v1/events/batch writes its events back to back: with the bare clock,
+// two of them in one millisecond would sort by content hash, not by arrival.
+func nextStamp() int64 {
+	for {
+		last := lastStamp.Load()
+		ms := max(time.Now().UnixMilli(), last+1)
+		if lastStamp.CompareAndSwap(last, ms) {
+			return ms
+		}
+	}
 }
 
-func queueFileNameAt(ms int64, sourceAdapter string, body []byte) string {
+func queueFileNameAt(ms int64, sourceAdapter string, live bool, body []byte) string {
 	adapter := filenamePartRE.ReplaceAllString(sourceAdapter, "-")
 	adapter = strings.Trim(adapter, "-._")
 	if adapter == "" {
@@ -551,9 +564,12 @@ func queueFileNameAt(ms int64, sourceAdapter string, body []byte) string {
 	if len(adapter) > 48 {
 		adapter = adapter[:48]
 	}
+	if live {
+		adapter += queuefile.LiveSuffix
+	}
 	// FULL content hash, never truncated: writePendingBytes renames over the
 	// final name without an existence check, so a same-millisecond collision
-	// between DIFFERENT bodies would silently replace a pending envelope its
+	// (two processes) between DIFFERENT bodies would silently replace a pending envelope its
 	// producer already holds an ack for (custody loss — slice-3 round-1
 	// finding 1). With the full hash a name collision implies byte-identical
 	// content, and replacing a pending file with the same bytes loses nothing.
@@ -593,8 +609,7 @@ func syncDir(path string) error {
 // Item names carry a millisecond stamp taken in Add order, strictly
 // increasing inside a batch, so the name order of the items of a batch is
 // their add order (the forwarder sends in name order). Two items with the
-// same bytes in one batch therefore get two names, where two Write calls in
-// the same millisecond would have collapsed onto one.
+// same bytes in one batch therefore get two names.
 //
 // Temp names are unique per item (".<name>.tmp.<pid>.<seq>"). Every temp path
 // is registered under the mutex before its file exists, so Abort removes the
@@ -753,7 +768,7 @@ func (b *Batch) prepareOne(build func(i int) (db.EventInput, error), i int, ms i
 	if err != nil {
 		return preparedItem{err: err}
 	}
-	name := queueFileNameAt(ms, in.SourceAdapter, body)
+	name := queueFileNameAt(ms, in.SourceAdapter, b.cfg.QueueLive, body)
 	r := preparedItem{size: len(body), stagedItem: stagedItem{
 		name:  name,
 		final: filepath.Join(b.cfg.Queue.Pending, name),

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,29 +63,66 @@ func writePending(t *testing.T, cfg config.Config, name, body string) {
 	}
 }
 
-func ackHub(t *testing.T, record *[][]byte, auths *[]string) *httptest.Server {
+// envelopes returns the envelopes of one forwarder request, whichever route it
+// used, and whether it was the batch route.
+func envelopes(t *testing.T, r *http.Request) ([]string, bool) {
+	t.Helper()
+	b, _ := io.ReadAll(r.Body)
+	switch r.Method + " " + r.URL.Path {
+	case "POST /v1/events":
+		return []string{string(b)}, false
+	case "POST /v1/events/batch":
+		var body struct {
+			Events []json.RawMessage `json:"events"`
+		}
+		if err := json.Unmarshal(b, &body); err != nil {
+			t.Errorf("batch body is not JSON: %v", err)
+		}
+		out := make([]string, len(body.Events))
+		for i, e := range body.Events {
+			out[i] = string(e)
+		}
+		return out, true
+	}
+	t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	return nil, false
+}
+
+// ack answers 202 for n envelopes the way the hub does; rejected entries take
+// the place of queued names.
+func ack(w http.ResponseWriter, batch bool, n int, rejected ...map[string]any) {
+	w.WriteHeader(http.StatusAccepted)
+	if !batch {
+		_ = json.NewEncoder(w).Encode(map[string]any{"queued": true, "queue_id": "hub-file.json"})
+		return
+	}
+	queued := make([]string, n-len(rejected))
+	for i := range queued {
+		queued[i] = fmt.Sprintf("hub-file-%d.json", i)
+	}
+	if rejected == nil {
+		rejected = []map[string]any{}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"queued": queued, "rejected": rejected})
+}
+
+func ackHub(t *testing.T, record *[]string, auths *[]string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/events" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		b, _ := io.ReadAll(r.Body)
+		events, batch := envelopes(t, r)
 		if record != nil {
-			*record = append(*record, b)
+			*record = append(*record, events...)
 		}
 		if auths != nil {
 			*auths = append(*auths, r.Header.Get("Authorization"))
 		}
-		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(map[string]any{"queued": true, "queue_id": "hub-file.json"})
+		ack(w, batch, len(events))
 	}))
 }
 
 func TestForwardDeletesLocalOnlyOnAck(t *testing.T) {
 	cfg := testConfig(t)
-	var bodies [][]byte
+	var bodies []string
 	var auths []string
 	hub := ackHub(t, &bodies, &auths)
 	defer hub.Close()
@@ -99,7 +137,7 @@ func TestForwardDeletesLocalOnlyOnAck(t *testing.T) {
 	if len(bodies) != 2 {
 		t.Fatalf("expected 2 forwarded envelopes, got %d", len(bodies))
 	}
-	if string(bodies[0]) != `{"schema_version":1,"project":"p","payload":{}}` {
+	if bodies[0] != `{"schema_version":1,"project":"p","payload":{}}` {
 		t.Fatalf("first body altered in flight: %s", bodies[0])
 	}
 	for _, a := range auths {
@@ -265,7 +303,7 @@ func TestAckWithoutQueuedTrueIsNotCustodyTransfer(t *testing.T) {
 
 func TestReconcileReturnsInflightToPending(t *testing.T) {
 	cfg := testConfig(t)
-	var bodies [][]byte
+	var bodies []string
 	hub := ackHub(t, &bodies, nil)
 	defer hub.Close()
 	cfg.ForwardURL = hub.URL + "/v1"
@@ -383,18 +421,20 @@ func qname(ms int, adapter string, n int) string {
 	return fmt.Sprintf("%d-%s-%064x.json", ms, adapter, n)
 }
 
-// recordHub acks every POST and records each body in arrival
-// order; hook(k) runs after the k-th body is read.
+// recordHub acks every envelope and records them in arrival order (test
+// bodies are JSON strings, recorded without their quotes); hook(k) runs after
+// the k-th envelope is read.
 func recordHub(t *testing.T, order *[]string, hook func(k int)) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		*order = append(*order, string(b))
-		if hook != nil {
-			hook(len(*order))
+		events, batch := envelopes(t, r)
+		for _, e := range events {
+			*order = append(*order, strings.Trim(e, `"`))
+			if hook != nil {
+				hook(len(*order))
+			}
 		}
-		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(map[string]any{"queued": true})
+		ack(w, batch, len(events))
 	}))
 }
 
@@ -406,10 +446,10 @@ func TestPriorityAdapterGoesBeforeOlderBacklog(t *testing.T) {
 	defer hub.Close()
 	cfg.ForwardURL = hub.URL + "/v1"
 
-	writePending(t, cfg, qname(1000, "codex-cli", 1), "codex-1")
-	writePending(t, cfg, qname(1001, "codex-cli", 2), "codex-2")
-	writePending(t, cfg, qname(1002, "codex-cli", 3), "codex-3")
-	writePending(t, cfg, qname(2000, "claude-code", 4), "claude-1")
+	writePending(t, cfg, qname(1000, "codex-cli", 1), `"codex-1"`)
+	writePending(t, cfg, qname(1001, "codex-cli", 2), `"codex-2"`)
+	writePending(t, cfg, qname(1002, "codex-cli", 3), `"codex-3"`)
+	writePending(t, cfg, qname(2000, "claude-code", 4), `"claude-1"`)
 
 	newTestForwarder(t, cfg).ForwardOnce(context.Background())
 
@@ -422,15 +462,15 @@ func TestPriorityAdapterGoesBeforeOlderBacklog(t *testing.T) {
 func TestPriorityItemArrivingMidBacklogIsForwardedNext(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.ForwardPriorityAdapters = []string{"claude-code"}
-	total := sliceSize + 50
+	total := batchMaxItems + 50
 	for i := 0; i < total; i++ {
-		writePending(t, cfg, qname(1000+i, "codex-cli", i), fmt.Sprintf("codex-%03d", i))
+		writePending(t, cfg, qname(1000+i, "codex-cli", i), fmt.Sprintf(`"codex-%03d"`, i))
 	}
 	const k = 10
 	var order []string
 	hub := recordHub(t, &order, func(n int) {
 		if n == k {
-			writePending(t, cfg, qname(9000, "claude-code", 999), "live")
+			writePending(t, cfg, qname(9000, "claude-code", 999), `"live"`)
 		}
 	})
 	defer hub.Close()
@@ -441,17 +481,17 @@ func TestPriorityItemArrivingMidBacklogIsForwardedNext(t *testing.T) {
 	if len(order) != total+1 {
 		t.Fatalf("forwarded %d items, want %d", len(order), total+1)
 	}
-	// The live item lands at the first slice boundary, ahead of the rest of the
-	// backlog, and never later than one slice after it arrived.
-	if got := order[sliceSize]; got != "live" {
-		t.Fatalf("item %d = %q, want the live item at the slice boundary; order head %v", sliceSize, got, order[sliceSize-1:sliceSize+2])
+	// The live item lands at the first batch boundary, ahead of the rest of the
+	// backlog, and never later than one batch after it arrived.
+	if got := order[batchMaxItems]; got != "live" {
+		t.Fatalf("item %d = %q, want the live item at the batch boundary; order head %v", batchMaxItems, got, order[batchMaxItems-1:batchMaxItems+2])
 	}
 	for i, body := range order {
 		if body == "live" {
 			continue
 		}
 		j := i
-		if i > sliceSize {
+		if i > batchMaxItems {
 			j = i - 1
 		}
 		if body != fmt.Sprintf("codex-%03d", j) {
@@ -468,11 +508,11 @@ func TestConfiguredPriorityListIsHonoured(t *testing.T) {
 	defer hub.Close()
 	cfg.ForwardURL = hub.URL + "/v1"
 
-	writePending(t, cfg, qname(1000, "codex-cli", 1), "codex")
-	writePending(t, cfg, qname(3000, "claude-code", 2), "claude-late")
-	writePending(t, cfg, qname(2000, "opencode-native", 3), "opencode")
-	writePending(t, cfg, qname(4000, "gemini-cli", 4), "gemini")
-	writePending(t, cfg, "001-a.json", "legacy-shape")
+	writePending(t, cfg, qname(1000, "codex-cli", 1), `"codex"`)
+	writePending(t, cfg, qname(3000, "claude-code", 2), `"claude-late"`)
+	writePending(t, cfg, qname(2000, "opencode-native", 3), `"opencode"`)
+	writePending(t, cfg, qname(4000, "gemini-cli", 4), `"gemini"`)
+	writePending(t, cfg, "001-a.json", `"legacy-shape"`)
 
 	newTestForwarder(t, cfg).ForwardOnce(context.Background())
 
@@ -490,15 +530,15 @@ func TestPoisonBacklogWithPriorityTerminates(t *testing.T) {
 	}))
 	defer hub.Close()
 	cfg.ForwardURL = hub.URL + "/v1"
-	for i := 0; i < sliceSize+5; i++ {
-		writePending(t, cfg, qname(1000+i, "codex-cli", i), "x")
+	for i := 0; i < batchMaxItems+5; i++ {
+		writePending(t, cfg, qname(1000+i, "codex-cli", i), `"x"`)
 	}
-	writePending(t, cfg, qname(9000, "claude-code", 999), "y")
+	writePending(t, cfg, qname(9000, "claude-code", 999), `"y"`)
 
 	newTestForwarder(t, cfg).ForwardOnce(context.Background())
 
-	if d := MeasureDepths(cfg); d.PendingDepth != 0 || d.FailedDepth != sliceSize+6 {
-		t.Fatalf("depths = %+v, want pending 0 failed %d", d, sliceSize+6)
+	if d := MeasureDepths(cfg); d.PendingDepth != 0 || d.FailedDepth != batchMaxItems+6 {
+		t.Fatalf("depths = %+v, want pending 0 failed %d", d, batchMaxItems+6)
 	}
 }
 
@@ -515,10 +555,10 @@ func TestUnclaimableItemsDoNotSpinTheCycle(t *testing.T) {
 	}))
 	defer hub.Close()
 	cfg.ForwardURL = hub.URL + "/v1"
-	for i := 0; i < sliceSize+3; i++ {
-		writePending(t, cfg, qname(1000+i, "codex-cli", i), "x")
+	for i := 0; i < batchMaxItems+3; i++ {
+		writePending(t, cfg, qname(1000+i, "codex-cli", i), `"x"`)
 	}
-	writePending(t, cfg, qname(9000, "claude-code", 999), "y")
+	writePending(t, cfg, qname(9000, "claude-code", 999), `"y"`)
 	if err := os.RemoveAll(cfg.Queue.Inflight); err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +569,7 @@ func TestUnclaimableItemsDoNotSpinTheCycle(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("ForwardOnce did not terminate with unclaimable items")
 	}
-	if d := MeasureDepths(cfg); d.PendingDepth != sliceSize+4 {
+	if d := MeasureDepths(cfg); d.PendingDepth != batchMaxItems+4 {
 		t.Fatalf("depths %+v", d)
 	}
 }

@@ -13,9 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"memoire/services/api/internal/queuefile"
 )
 
 // scratchHome pins MEMOIRE_HOME at a scratch path: without it a test queue
@@ -354,6 +357,48 @@ func TestBatchSweepsStaleTemps(t *testing.T) {
 		if _, err := os.Stat(kept); err != nil {
 			t.Fatalf("the sweep removed a file it must keep: %s", filepath.Base(kept))
 		}
+	}
+}
+
+// The live lane shows in the file name and nowhere else: the envelope, and so
+// the identity the hub deduplicates on, is the catch-up reader's.
+func TestQueueLiveLaneMarksTheFileNameOnly(t *testing.T) {
+	for _, mode := range []string{"single", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			envelope := func(lane, wantAdapter string) map[string]any {
+				t.Helper()
+				t.Setenv("MEMOIRE_HOME", t.TempDir())
+				t.Setenv("MEMOIRE_QUEUE_LANE", lane)
+				args := []string{"-project", "p", "-session-id", "s", "-source-adapter", "codex-cli", "-occurred-at-epoch", "1790000000"}
+				if mode == "batch" {
+					args = append(args[:6], "-batch-file", writeBatch(t, `{"source_event_id":"codex:t:1","occurred_at":"2026-09-21T14:13:20Z","text":"hi"}`))
+				} else {
+					args = append(args, "-source-event-id", "codex:t:1", "-text", "hi")
+				}
+				var out strings.Builder
+				if err := run(context.Background(), args, &out); err != nil {
+					t.Fatal(err)
+				}
+				path := strings.TrimSpace(out.String())
+				if got, ok := queuefile.Adapter(filepath.Base(path)); !ok || got != wantAdapter {
+					t.Fatalf("lane %q: file name adapter = %q (%v), want %q", lane, got, ok, wantAdapter)
+				}
+				b, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var e map[string]any
+				if err := json.Unmarshal(b, &e); err != nil {
+					t.Fatal(err)
+				}
+				delete(e, "received_at_epoch")
+				return e
+			}
+			live, plain := envelope("live", "codex-cli.live"), envelope("", "codex-cli")
+			if !reflect.DeepEqual(live, plain) || live["source_adapter"] != "codex-cli" {
+				t.Fatalf("envelopes differ:\n%v\n%v", live, plain)
+			}
+		})
 	}
 }
 

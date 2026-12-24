@@ -28,6 +28,15 @@ func truncate(s string, n int) string {
 	return s[:n] + "...(truncated)"
 }
 
+// sqlState is the SQLSTATE of a PostgreSQL error, empty for any other error.
+func sqlState(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	return ""
+}
+
 func (h Handler) searchStore(ctx context.Context, q string, filter db.ObservationFilter) ([]db.SearchHit, error) {
 	if h.searchFn != nil {
 		return h.searchFn(ctx, q, filter)
@@ -50,11 +59,6 @@ func (h Handler) writeReadError(w http.ResponseWriter, r *http.Request, err erro
 	if auth, ok := authctx.From(r.Context()); ok && auth.RequestID != "" {
 		requestID = auth.RequestID
 	}
-	sqlstate := ""
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		sqlstate = pgErr.Code
-	}
 	level := slog.LevelError
 	if errors.Is(err, context.Canceled) {
 		// The client went away: not a store fault. Warn keeps it from
@@ -64,7 +68,7 @@ func (h Handler) writeReadError(w http.ResponseWriter, r *http.Request, err erro
 	h.logger.Log(r.Context(), level, "read request failed",
 		"request_id", requestID,
 		"route", r.Method+" "+r.URL.Path,
-		"sqlstate", sqlstate,
+		"sqlstate", sqlState(err),
 		"error", truncate(err.Error(), maxLoggedErrorLen),
 		"query_len", queryLen,
 		"project", filter.Project,

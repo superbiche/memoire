@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"memoire/services/api/internal/queuefile"
 )
 
 type Config struct {
@@ -50,9 +52,15 @@ type Config struct {
 	ForwardTokenPath string
 	// ForwardPriorityAdapters lists the source adapters whose queue items the
 	// forwarder sends before any other item (MEMOIRE_FORWARD_PRIORITY_ADAPTERS,
-	// comma-separated, default "claude-code", the hook-fed live adapter). Empty
-	// disables priority.
+	// comma-separated, default "claude-code,codex-cli.live": the hook-fed live
+	// adapter and the live half of Codex capture). "<adapter>.live" names only
+	// the items a capture trigger wrote, "<adapter>" all of that adapter's
+	// items. Empty disables priority.
 	ForwardPriorityAdapters []string
+	// QueueLive marks the items this process queues as live in their file
+	// names (queuefile.LiveSuffix). MEMOIRE_QUEUE_LANE=live, set by a capture
+	// trigger for the reader it starts; any other value means no mark.
+	QueueLive bool
 	// EmbedURL is the query-embedding service base URL (hybrid lane,
 	// D218), e.g. http://memoire-embed:37779. Empty leaves the hybrid
 	// lane unwired — search stays FTS-only regardless of any flag.
@@ -260,7 +268,8 @@ func Load() (Config, error) {
 	cfg.EmbedTokenFile = os.Getenv("MEMOIRE_EMBED_TOKEN_FILE")
 	cfg.ForwardURL = os.Getenv("MEMOIRE_FORWARD_URL")
 	cfg.ForwardTokenPath = env("MEMOIRE_FORWARD_TOKEN_FILE", filepath.Join(home, "forward-token"))
-	cfg.ForwardPriorityAdapters = []string{"claude-code"}
+	cfg.QueueLive = os.Getenv("MEMOIRE_QUEUE_LANE") == "live"
+	cfg.ForwardPriorityAdapters = []string{"claude-code", "codex-cli" + queuefile.LiveSuffix}
 	if v, ok := os.LookupEnv("MEMOIRE_FORWARD_PRIORITY_ADAPTERS"); ok {
 		cfg.ForwardPriorityAdapters = nil
 		for _, a := range strings.Split(v, ",") {

@@ -357,8 +357,8 @@ func TestForwardPriorityAdaptersEnv(t *testing.T) {
 		}
 		return cfg.ForwardPriorityAdapters
 	}
-	if got := strings.Join(load(), ","); got != "claude-code" {
-		t.Fatalf("default = %q, want claude-code", got)
+	if got := strings.Join(load(), ","); got != "claude-code,codex-cli.live" {
+		t.Fatalf("default = %q, want claude-code,codex-cli.live", got)
 	}
 	t.Setenv("MEMOIRE_FORWARD_PRIORITY_ADAPTERS", " claude-code, opencode-native ,,")
 	if got := strings.Join(load(), ","); got != "claude-code,opencode-native" {
@@ -367,5 +367,19 @@ func TestForwardPriorityAdaptersEnv(t *testing.T) {
 	t.Setenv("MEMOIRE_FORWARD_PRIORITY_ADAPTERS", "")
 	if got := load(); len(got) != 0 {
 		t.Fatalf("empty value should disable priority, got %v", got)
+	}
+}
+
+func TestQueueLaneEnv(t *testing.T) {
+	t.Setenv("MEMOIRE_HOME", t.TempDir())
+	for v, want := range map[string]bool{"": false, "live": true, "catch-up": false, "LIVE; rm": false} {
+		t.Setenv("MEMOIRE_QUEUE_LANE", v)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.QueueLive != want {
+			t.Errorf("MEMOIRE_QUEUE_LANE=%q: QueueLive = %v, want %v", v, cfg.QueueLive, want)
+		}
 	}
 }

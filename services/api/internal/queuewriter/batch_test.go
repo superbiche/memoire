@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"memoire/services/api/internal/db"
+	"memoire/services/api/internal/queuefile"
 )
 
 func batchInput(id string) db.EventInput {
@@ -330,5 +332,51 @@ func TestSweepKeepsFrozenWriter(t *testing.T) {
 	_ = c.Wait()
 	if n, err := SweepStaleTemps(cfg.Queue.Pending, time.Second); err != nil || n != 1 {
 		t.Fatalf("after the writer is gone the file must be swept: removed %d, err %v", n, err)
+	}
+}
+
+// The live mark survives the adapter length cut, and an HTTP arrival never
+// carries it: the hub's own queue has no lanes.
+func TestLiveMarkInFileNames(t *testing.T) {
+	long := strings.Repeat("a", 60)
+	name := queueFileNameAt(1, long, true, []byte("x"))
+	if got, ok := queuefile.Adapter(name); !ok || got != long[:48]+queuefile.LiveSuffix {
+		t.Fatalf("adapter field = %q (%v)", got, ok)
+	}
+	if !tempNameRE.MatchString("." + name + ".tmp") {
+		t.Fatalf("the stale-temp sweep does not recognise the temp file of %s", name)
+	}
+	cfg := testConfig(t)
+	cfg.QueueLive = true
+	res, err := WriteBytes(t.Context(), cfg, "http-batch", []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := queuefile.Adapter(res.Name); got != "http-batch" {
+		t.Fatalf("HTTP arrival named %s", res.Name)
+	}
+}
+
+// Items written back to back keep their order in the queue, which is read in
+// name order, even inside one millisecond.
+func TestSingleWritesKeepArrivalOrder(t *testing.T) {
+	cfg := testConfig(t)
+	var want []string
+	for i := range 50 {
+		res, err := WriteBytes(t.Context(), cfg, "http-batch", fmt.Appendf(nil, `{"n":%d}`, i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, res.Name)
+	}
+	stamps := map[int64]bool{}
+	for range 1000 {
+		stamps[nextStamp()] = true
+	}
+	if len(stamps) != 1000 {
+		t.Fatalf("%d distinct stamps for 1000 calls", len(stamps))
+	}
+	if got := pendingNames(t, cfg.Queue.Pending); !slices.Equal(got, want) {
+		t.Fatalf("name order differs from arrival order:\n%v\n%v", got, want)
 	}
 }

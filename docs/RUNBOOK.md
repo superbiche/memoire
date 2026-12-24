@@ -1778,6 +1778,32 @@ sum(increase(memoire_read_items_total{age=~"30d_90d|gt_90d"}[30d]))
   / sum(increase(memoire_read_items_total[30d]))
 ```
 
+## Search health probe
+
+`/metrics` carries `memoire_search_probe_ok`: `1` when the last probe search
+succeeded, `0` when it failed or took more than 5 seconds. The probe runs the
+query that `GET /v1/search` runs, on the engine in use, with a fixed word and a
+limit of one hit. No hits is a success, so an empty store reads `1`.
+
+A scrape starts the probe, and its result is kept for 60 seconds (`/metrics`
+itself for 15), so a break shows within about 75 seconds of scraping and the
+scrape rate does not change the load. The probe does not count in
+`memoire_read_requests_total`, and it never calls the embedding service.
+
+```promql
+memoire_search_probe_ok == 0
+```
+
+Give the alert a `for:` of a few minutes: one slow query on a busy database also
+reads `0`. Each failed probe writes one log line, `search probe failed`, with
+the engine, the SQLSTATE and the error. The probe tests the engine chosen at
+start: a hub restarted without a usable BM25 index searches through `tsvector`
+and the probe reads `1`, so alert on `memoire_search_engine_info` as well.
+
+A request whose token cannot be checked because the store failed gets a `500`
+`authentication failed` and one log line, `authentication lookup failed`, with
+the request id, the route and the error, never the token.
+
 ## Failed-queue TTL
 
 The in-process drainer reaps `queue/failed/` items (and their
@@ -1792,11 +1818,10 @@ visible as `queue_failed_depth` on `/v1/health`.
 The client half of remote-capable capture (memoire:D147 slice 3, D153).
 Capture adapters are unchanged: every one of them writes the LOCAL file
 queue through `bin/memoire-queue`. On a client machine (post-cutover
-the hub host, later the client host), `bin/memoire-forward` drains that queue by
-POSTing each envelope to the hub's `POST /v1/events` and deletes the
-local file only on the queue-accept ack (`202` + `"queued":true` —
-memoire:D138 echo): the ack means the bytes are durably in the hub's own
-fsynced pending queue, so deletion is custody transfer, not loss.
+the hub host, later the client host), `bin/memoire-forward` drains that queue to
+the hub in batches (`POST /v1/events/batch`) and deletes a local file only once
+the hub acknowledged that envelope: the ack means the bytes are durably in the
+hub's own fsynced pending queue, so deletion is custody transfer, not loss.
 
 - Configure: `MEMOIRE_FORWARD_URL=https://memoire.superbiche.me/v1` (the
   hub's durable FQDN — TLS at the HL3 envoy gateway, resolves tailnet-only;
@@ -1813,28 +1838,48 @@ fsynced pending queue, so deletion is custody transfer, not loss.
   `idempotency_key` column (hash of `source_adapter:source_event_id`;
   envelopes arriving without a `source_event_id` are stamped a
   retry-stable original-bytes id at the hub's HTTP surface).
-- Failure taxonomy: transport errors, 5xx, and 401/403 are systemic —
-  the item stays pending (off-LAN degrades to capture-and-forward-later)
-  and the loop backs off exponentially (2s..5m). Other 4xx are per-item
-  poison — moved to `queue/failed/` with an `.error.json` sidecar, same
+- Batches: at most 150 items and 4 MiB per request body, 60 s to answer. An
+  envelope goes alone, through `POST /v1/events` (`202` + `"queued":true`),
+  when it is the only one waiting, when it is larger than 4 MiB, or when it is
+  not valid JSON. A hub without the batch route (`404`/`405`) gets the rest of
+  the cycle one envelope at a time; upgrade the hub and the client in any order.
+- Failure taxonomy, whole request: transport errors, timeouts, 5xx, 401/403,
+  408/425/429, an answer cut short, and an answer that does not account for
+  every item (one distinct queue file name or one `rejected` index each) are
+  systemic. Every item stays pending (off-LAN degrades to
+  capture-and-forward-later), the loop backs off exponentially (2s..5m), and the
+  next batch is half as large, growing back on success. Any other 4xx on a batch
+  says nothing about which item is at fault: the batch is halved and sent again,
+  down to single envelopes. Any other 4xx on a single envelope is poison.
+- Failure taxonomy, one item of an accepted batch: the hub lists it in
+  `rejected` with its `index`, a `reason` and a `status`. `422` (nested too deep
+  to redact) is poison; `500` (the hub could not write it) keeps the item
+  pending and backs off. A hub older than the `status` field gets that item
+  again on `POST /v1/events`, which tells the two apart. The accepted siblings
+  are deleted in every case.
+- Poison is moved to `queue/failed/` with an `.error.json` sidecar, same
   shape the drainer writes, so `queue_failed_depth` applies unchanged and
   the forwarder loop runs the same hourly TTL reap the drainer would
   (`MEMOIRE_FAILED_TTL_DAYS`; file-only on clients — no audit row, since
   there is no local store to audit into).
 - Priority: items of priority adapters are forwarded before any other
-  item, so a backlog (a first Codex/OpenCode import, a machine back
-  online) does not delay the live capture of those adapters (default: the
-  Claude hook, `claude-code`). The adapter is read from the queue file
-  name (`<ms>-<adapter>-<hash>.json`). Live Codex/OpenCode trigger items
-  share `codex-cli` and `opencode-native` with the readers' catch-up
-  backlog, so they are not prioritised, and listing those adapters would
-  promote the backlog too (MISSING #14). Inside each class the name
-  (arrival) order is kept. Non-priority items go in slices of 150 (about
-  three seconds at the measured ~47 items/s); the pending directory is
-  re-read after each slice, so a priority item that arrived mid-cycle waits
-  at most one slice. `MEMOIRE_FORWARD_PRIORITY_ADAPTERS` (comma-separated
-  adapter names, default `claude-code`; set empty to disable) names the
-  priority set. Throughput is unchanged: one POST per item.
+  item, so a backlog (a first Codex import, a machine back online) does not
+  delay live capture. `MEMOIRE_FORWARD_PRIORITY_ADAPTERS` (comma-separated,
+  default `claude-code,codex-cli.live`; set empty to disable) names the
+  priority set. Inside each class the name (arrival) order is kept, and a batch
+  never mixes the two classes. The pending directory is read again after each
+  batch, so a priority item that arrived mid-cycle waits at most one batch.
+- Live Codex items: the adapter is read from the queue file name
+  (`<ms>-<adapter>-<hash>.json`). The Codex `Stop` trigger runs the rollout
+  reader with `MEMOIRE_QUEUE_LANE=live`, and the queue writer then names the
+  files `<ms>-codex-cli.live-<hash>.json`; the timer tick and a manual import
+  write plain `codex-cli`. Only the file name differs. The envelope keeps
+  `source_adapter=codex-cli`, because event identity hashes that field: another
+  adapter name would store every turn twice, once from the trigger and once from
+  the tick. `codex-cli.live` in the priority list means the live items,
+  `codex-cli` all Codex items, backlog included. The first trigger on a rollout
+  that has no cursor yet queues that whole rollout as live. Items the OpenCode
+  trigger writes carry no live mark.
 - Client visibility: the hub cannot see what never arrived. The inject
   header (`memoire-inject-claude.sh`; session-start injection is off by
   default, `MEMOIRE_INJECT=on` turns it on, and with it off no header is
