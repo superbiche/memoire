@@ -11,8 +11,8 @@ set -euo pipefail
 # to assert the identity-table re-key end-state. Sections 7-9 (Fibery #237)
 # apply to copies of a fully migrated store: derive_intents, a target that
 # already holds rows, refused scopes. Section 10 (Fibery #3582): an alias that
-# is another entry's key. It NEVER touches the live store — everything lives
-# under mktemp.
+# is another entry's key. Section 11 (Fibery #3583): observation_usage. It NEVER
+# touches the live store — everything lives under mktemp.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/memoire-project-move.sh"
@@ -338,4 +338,74 @@ alias_registry "$TMP/own-key.json" '"display":"alpha","aliases":["alpha","alpha-
 out="$(bash "$SCRIPT" --db "$ALIASED" --plan "$TMP/own-key.json")" || fail "own key: dry-run failed"
 grep -q '^WARNINGS: none' <<<"$out" || fail "own key: an entry must not collide with itself"
 
-echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions"
+# --- Fibery #3583 ----------------------------------------------------------
+
+# 11. observation_usage: a verdict goes where its memory_usage event goes, so a
+#     purge of the old key takes both or neither (the purge itself runs in
+#     services/api/internal/purge/project_move_test.go).
+USAGE="$TMP/usage.db"
+cp "$FULL" "$USAGE"
+sqlite3 "$USAGE" <<'SQL'
+INSERT INTO events(id,idempotency_key,session_id,project,source_adapter,event_type,cwd,payload_json,occurred_at_epoch,received_at_epoch) VALUES
+ (101,'u1','s_pherm','app-one','cc','memory_usage','/home/ops/dev/alpha/app-one','{}',1010,1010),
+ (102,'u2','s_hermie','app-one-alt','cc','memory_usage','/home/ops/dev/alpha/app-one/sub','{}',1011,1011),
+ -- same session and key as u1, but the turn ended outside the path
+ (103,'u3','s_pherm','app-one','cc','memory_usage','/home/ops/dev/elsewhere','{}',1012,1012),
+ -- moved by an earlier version of the tool, which left the verdict behind
+ (104,'u4','s_pherm','personal-app-one','cc','memory_usage','/home/ops/dev/alpha/app-one','{}',1013,1013),
+ (105,'u5','s_sib','infrastructure','cc','memory_usage','/home/ops/dev/alpha/infrastructure','{}',1014,1014);
+INSERT INTO observation_usage(id,observation_id,event_id,session_id,project,verdict,reason,occurred_at_epoch) VALUES
+ (1,2,101,'s_pherm','app-one','used','it''s why',1010),
+ (2,1,101,'s_pherm','app-one','unused',NULL,1010),
+ (3,2,102,'s_hermie','app-one-alt','misapplied','r3',1011),
+ (4,2,103,'s_pherm','app-one','used','r4',1012),
+ (5,2,104,'s_pherm','app-one','used','r5',1013),
+ (6,1,105,'s_sib','infrastructure','used','r6',1014);
+SQL
+USAGE_ROWS="SELECT id,observation_id,event_id,session_id,project,verdict,ifnull(reason,'NULL'),occurred_at_epoch FROM observation_usage ORDER BY id;"
+WANT_USAGE="1|2|101|s_pherm|personal-app-one|used|it's why|1010;2|1|101|s_pherm|personal-app-one|unused|NULL|1010;3|2|102|s_hermie|personal-app-one|misapplied|r3|1011;4|2|103|s_pherm|app-one|used|r4|1012;5|2|104|s_pherm|personal-app-one|used|r5|1013;6|1|105|s_sib|infrastructure|used|r6|1014;"
+usage_before="$(q "$USAGE" "$USAGE_ROWS")"
+out="$(bash "$SCRIPT" --db "$USAGE" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)"
+grep -qE '^ +observation_usage .*: 4$' <<<"$out" || fail "usage dry-run: expected 4 verdicts to move"
+grep -q "^UPDATE observation_usage SET project='personal-app-one'" <<<"$out" || fail "usage dry-run: missing SQL preview"
+check "usage dry-run must not write" "$usage_before" "$(q "$USAGE" "$USAGE_ROWS")"
+cp "$USAGE" "$TMP/usage-path.db"
+out="$(move "$TMP/usage-path.db" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "usage apply failed"
+check "usage after the fold" "$WANT_USAGE" "$(q "$TMP/usage-path.db" "$USAGE_ROWS")"
+grep -qF 'residual mis-keyed observation_usage of its events: 0 (expect 0)' <<<"$out" || fail "usage apply: residual check missing or not 0"
+out="$(move "$TMP/usage-path.db" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "repeated usage fold failed"
+grep -qE '^ +observation_usage .*: 0$' <<<"$out" || fail "repeated usage fold: nothing should be left to move"
+check "repeated usage fold" "$WANT_USAGE" "$(q "$TMP/usage-path.db" "$USAGE_ROWS")"
+
+#     Plan mode with nested prefixes: the session roams over both, each verdict
+#     ends under the key of its own event.
+cat > "$TMP/usage-registry.json" <<'JSON'
+{
+  "schema": "liaison-memoire-projects/1",
+  "projects": {
+    "aa-sub": { "display": "sub", "paths": ["/home/ops/dev/alpha/app-one/sub"] },
+    "personal-app-one": { "display": "app-one", "paths": ["/home/ops/dev/alpha/app-one"], "aliases": ["app-one-alt"] }
+  }
+}
+JSON
+cp "$USAGE" "$TMP/usage-plan.db"
+sqlite3 "$TMP/usage-plan.db" "UPDATE events SET session_id='s_pherm' WHERE id=102; UPDATE observation_usage SET session_id='s_pherm' WHERE event_id=102;"
+move "$TMP/usage-plan.db" --plan "$TMP/usage-registry.json" >/dev/null || fail "usage plan apply failed"
+check "usage plan: keys" "1|personal-app-one;2|personal-app-one;3|aa-sub;4|app-one;5|personal-app-one;6|infrastructure;" \
+  "$(q "$TMP/usage-plan.db" "SELECT id,project FROM observation_usage ORDER BY id;")"
+check "usage plan: every verdict has the key of its event" "0;" \
+  "$(q "$TMP/usage-plan.db" "SELECT count(*) FROM observation_usage u JOIN events e ON e.id=u.event_id WHERE u.project<>e.project;")"
+
+#     Stores older than schema 0019 have no such table: reported, no SQL, and
+#     the fold still applies.
+cp "$DB" "$TMP/pre-usage-10.db"
+cp "$FULL" "$TMP/pre-usage-18.db"
+sqlite3 "$TMP/pre-usage-18.db" "DROP TABLE observation_usage;"
+for old in "$TMP/pre-usage-10.db" "$TMP/pre-usage-18.db"; do
+  out="$(move "$old" --from-path /home/ops/dev/alpha/app-one --to personal-app-one 2>&1)" || fail "${old##*/}: fold failed: $out"
+  grep -q 'observation_usage : no such table' <<<"$out" || fail "${old##*/}: the skipped step must be reported"
+  if grep -qE '(UPDATE|FROM) observation_usage|Error|residual mis-keyed observation_usage' <<<"$out"; then fail "${old##*/}: observation_usage was queried"; fi
+  check "${old##*/}: events" "2;" "$(q "$old" "SELECT count(*) FROM events WHERE project='personal-app-one';")"
+done
+
+echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key"

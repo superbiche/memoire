@@ -13,8 +13,8 @@ set -uo pipefail
 #   --from-path <abs-prefix> --to <id>
 #       Re-key every row attributed to <abs-prefix> (component-boundary cwd
 #       match on events; sessions/observations/derive_intents via session
-#       join) to <id>. <abs-prefix> needs at least two path components: `/`
-#       and `/home` are refused, they are not project directories.
+#       join; observation_usage via its event) to <id>. <abs-prefix> needs two
+#       path components or more: `/` and `/home` are not project directories.
 #   --plan <registry.json>
 #       Compute the full re-key for EVERY entry of a projects registry
 #       (schema liaison-memoire-projects/1) against the current DB.
@@ -54,6 +54,16 @@ set -uo pipefail
 #   Intents follow their session, like sessions/observations, by INSERT OR
 #   IGNORE + DELETE: the target's own intent wins. Stores older than 0013 have
 #   no such table and skip the step.
+#
+# * observation_usage (schema/0019_observation_usage.sql) holds the verdicts
+#   projected from `memory_usage` events, under the key of the event. A verdict
+#   follows its EVENT, not its session: `memoire purge` deletes by event and by
+#   project, so an event and its verdict under two keys would lose the verdict
+#   with the wrong project. Its UNIQUE index is (observation_id, event_id): no
+#   collision on a re-key. Stores older than 0019 skip the step.
+#
+# * SQLite only. A Postgres hub is folded with the recipe of the shared skill
+#   `my-memoire-rekey`, which has to cover the same tables as this tool.
 #
 # * The target id is never one of the project VALUES to re-key. A path often
 #   already holds rows under the target (a partial earlier move, a new .memoire
@@ -204,7 +214,7 @@ banner() {
 }
 
 # Re-key one path prefix -> id. Prints counts + SQL for events, sessions,
-# observations and derive_intents.
+# observations, derive_intents and observation_usage.
 process_path() {
   local path="$1" id="$2"
   local w; w="$(events_where "$path")"
@@ -248,6 +258,16 @@ SQL
     emit_sql "DELETE FROM derive_intents WHERE ${di_where};"
   else
     printf '   derive_intents : no such table (store older than schema 0013), skipped\n'
+  fi
+
+  if [[ "$HAS_OBSERVATION_USAGE" -eq 1 ]]; then
+    local us_where="project<>'${idl}' AND event_id IN (SELECT id FROM events WHERE ${w})"
+    local n_us
+    n_us="$(ro "SELECT count(*) FROM observation_usage WHERE ${us_where};")"
+    printf '   observation_usage (via event_id join)        : %s\n' "${n_us:-0}"
+    emit_sql "UPDATE observation_usage SET project='${idl}' WHERE ${us_where};"
+  else
+    printf '   observation_usage : no such table (store older than schema 0019), skipped\n'
   fi
 
   # Duplicate probe: would any (kind,content_hash) group hold >1 row under the
@@ -335,6 +355,8 @@ process_derivation() {
 declare -a AMBIGUOUS_VALUES=()
 HAS_DERIVE_INTENTS=0
 has_table derive_intents && HAS_DERIVE_INTENTS=1
+HAS_OBSERVATION_USAGE=0
+has_table observation_usage && HAS_OBSERVATION_USAGE=1
 
 if [[ "$MODE" == "from-path" ]]; then
   banner "$MODE"
@@ -446,6 +468,10 @@ if [[ "$MODE" == "from-path" ]]; then
   if [[ "$HAS_DERIVE_INTENTS" -eq 1 ]]; then
     residual="$(ro "SELECT count(*) FROM derive_intents WHERE project<>'$(sqlit "$TO_ID")' AND session_id IN (SELECT session_id FROM events WHERE ${w});")"
     printf '  residual mis-keyed derive_intents of its sessions: %s (expect 0)\n' "${residual:-?}"
+  fi
+  if [[ "$HAS_OBSERVATION_USAGE" -eq 1 ]]; then
+    residual="$(ro "SELECT count(*) FROM observation_usage WHERE project<>'$(sqlit "$TO_ID")' AND event_id IN (SELECT id FROM events WHERE ${w});")"
+    printf '  residual mis-keyed observation_usage of its events: %s (expect 0)\n' "${residual:-?}"
   fi
 fi
 printf '[APPLY] done.\n'
