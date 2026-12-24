@@ -186,7 +186,9 @@ set -uo pipefail
 #     the next run as much. It leaves its place in <cursor directory>/.walk-mark
 #     (a stop on a signal does too) and the next scan starts there, then takes the
 #     sessions before it: work behind many idle sessions is always reached. Any
-#     other run removes the mark. Explicit ids and --dry-run ignore it.
+#     other run removes the mark. Explicit ids and --dry-run ignore it. Runs at
+#     the same time share the mark: a run changes or removes it, under a lock,
+#     only while it is still the one the run started from.
 #
 # Versioned ids
 # -------------
@@ -2062,10 +2064,51 @@ fi
 sort -t$'\t' -k1,1n -k2,2 "$SESSIONS_TSV" >"$WORK_DIR/sessions.sorted" || { scratch_ok || scratch_fail "the candidate list"; }
 # The mark of a run that stopped with no stream batch: "<s0><tab><session id>" of
 # the session it stopped at. The walk starts there and wraps around.
-WALK_MARK=""
-[[ "$EXPLICIT" == "0" && "$DRY_RUN" == "0" ]] && WALK_MARK="$CURSOR_DIR/.walk-mark"
-if [[ -n "$WALK_MARK" && -f "$WALK_MARK" ]]; then
-  IFS=$'\t' read -r mark_s0 mark_sid <"$WALK_MARK"
+WALK_MARK=""   # its path; empty when this run does not use it
+WALK_FROM=""   # the mark this run started from; empty: none
+MARK=""
+walk_mark_read() { # MARK <- the mark in place, empty when there is none (a link is not one)
+  MARK=""
+  [[ -f "$WALK_MARK" && ! -L "$WALK_MARK" ]] || return 0
+  { IFS= read -r MARK <"$WALK_MARK"; } 2>/dev/null   # it may go between the test and the read: none, then
+  return 0
+}
+# walk_mark_set LINE -> replaces the mark, or removes it when LINE is empty; 1 when
+# that failed. The mark of another run, written since this one started, stays: its
+# place is as good as ours, and a complete walk that began before it does not cover it.
+# The lock is on the cursor directory: a lock file would be one more name to open
+# through a link. The new mark is a file of its own until the rename (-T: onto a
+# link, never into the directory behind it).
+walk_mark_set() {
+  local tmp rc=0
+  { exec 7<"$CURSOR_DIR"; } 2>/dev/null || return 1
+  if flock -w 5 7 2>/dev/null; then
+    walk_mark_read
+    if [[ "$MARK" == "$WALK_FROM" ]]; then
+      if [[ -z "$1" ]]; then
+        rm -f -- "$WALK_MARK" 2>/dev/null || rc=1
+      else
+        { tmp="`mktemp "$WALK_MARK.tmp.XXXXXX"`" && printf '%s\n' "$1" >"$tmp" && mv -fT -- "$tmp" "$WALK_MARK"; } 2>/dev/null || rc=1
+      fi
+    fi
+    # Only the holder of the lock has a temporary file: one still there is left by
+    # a failure above or by a killed run.
+    for tmp in "$WALK_MARK".tmp.*; do
+      [[ -e "$tmp" || -L "$tmp" ]] && { rm -f -- "$tmp" 2>/dev/null || rc=1; }
+    done
+  else
+    rc=1
+  fi
+  exec 7<&-
+  return "$rc"
+}
+if [[ "$EXPLICIT" == "0" && "$DRY_RUN" == "0" ]]; then
+  WALK_MARK="$CURSOR_DIR/.walk-mark"
+  walk_mark_read
+  WALK_FROM="$MARK"
+fi
+if [[ -n "$WALK_FROM" ]]; then
+  IFS=$'\t' read -r mark_s0 mark_sid <<<"$WALK_FROM"
   if [[ "$mark_s0" =~ ^[0-9]+$ && "$mark_sid" =~ ^[A-Za-z0-9_.-]{1,100}$ ]]; then
     awk -F'\t' -v s0="$mark_s0" -v sid="$mark_sid" '
       $1 + 0 > s0 + 0 || ($1 + 0 == s0 + 0 && ($2 "") >= (sid "")) { print; next }
@@ -2111,12 +2154,11 @@ while IFS=$'\t' read -r -u 3 s0 sid tu; do
 done 3<"$WORK_DIR/sessions.sorted"
 
 if [[ -n "$WALK_MARK" ]]; then
-  if [[ -n "$STOP_REASON" ]] && (( BATCHES_DONE == 0 && LEFT > 0 )); then
-    { printf '%s\t%s\n' "$s0" "$sid" >"$WALK_MARK.tmp" && mv -f "$WALK_MARK.tmp" "$WALK_MARK"; } 2>/dev/null \
-      || log "cannot write $WALK_MARK: the next run starts again at the oldest change"
-  else
-    rm -f -- "$WALK_MARK" 2>/dev/null
-  fi
+  walk_to=""
+  if [[ -n "$STOP_REASON" ]] && (( BATCHES_DONE == 0 && LEFT > 0 )); then walk_to="$s0"$'\t'"$sid"; fi
+  # (a group signal may have killed a helper: it is spent, try again)
+  walk_mark_set "$walk_to" || { (( STOP_REQUESTED )) && walk_mark_set "$walk_to"; } \
+    || log "cannot update $WALK_MARK: the next run starts where this one did"
 fi
 if [[ -n "$STOP_REASON" ]]; then
   log "stopped cleanly on $STOP_REASON: cursors written, $LEFT session(s) left for the next run; `summary_line`"

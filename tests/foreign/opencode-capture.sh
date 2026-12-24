@@ -84,6 +84,10 @@ set -uo pipefail
 #        work go on: a start slower than the whole bound still moves the stream
 #        at every run; a run that queues nothing stops on the bound, and work
 #        behind the sessions it walked is reached by the next runs
+#   T35  the mark those runs leave is never read or written through a link; the
+#        temporary file of a run that failed, was killed or got a signal goes
+#   T36  runs at the same time: two that stop together leave one whole mark, a
+#        complete run does not remove the mark another one left meanwhile
 #
 # Manual check on real personal data (NOT run by make test): build a scratch
 # copy of the sessions you may read from the archive of real sessions (open the
@@ -225,6 +229,7 @@ rec_count() { rec_items | wc -l; }
 
 # --- sqlite3 shim: timings, argv, failure injection, delay --------------------
 # SHIM_SLEEP=x: sleep x seconds before every statement that contains SHIM_SLEEP_MATCH
+# SHIM_GATE=f: at a statement that contains SHIM_GATE_MATCH, create f.at and wait for f (60 s at most)
 make_shim() {
   cat >"$SCRATCH/bin/sqlite3-shim" <<SHIM
 #!/usr/bin/env bash
@@ -233,6 +238,9 @@ log="\${SHIM_LOG:-/dev/null}"
 s=\$(date +%s%3N)
 [[ -n "\${SHIM_SQL_LOG:-}" ]] && printf '%s\\n@@STMT@@\\n' "\${!#}" >>"\$SHIM_SQL_LOG"
 [[ -n "\${SHIM_SLEEP_MATCH:-}" && "\$*" == *"\$SHIM_SLEEP_MATCH"* ]] && sleep "\${SHIM_SLEEP:-0}"
+if [[ -n "\${SHIM_GATE:-}" && "\$*" == *"\$SHIM_GATE_MATCH"* ]]; then
+  : >"\$SHIM_GATE.at"; for ((i = 0; i < 3000; i++)); do [[ -e "\$SHIM_GATE" ]] && break; sleep 0.02; done
+fi
 if [[ -n "\${SHIM_FAIL_MATCH:-}" && "\$*" == *"\$SHIM_FAIL_MATCH"* ]]; then
   n=\$(( \$(cat "\$SHIM_COUNT" 2>/dev/null || echo 0) + 1 )); echo "\$n" >"\$SHIM_COUNT"
   if (( n > \${SHIM_FAIL_AFTER:-0} )); then
@@ -288,6 +296,33 @@ ins_message() { # db id sid role tc mu [completed|0] [error_json]
   [[ -n "${7:-}" && "$7" != "0" ]] && comp=",\"completed\":$7"
   [[ -n "${8:-}" ]] && err=",\"error\":$8"
   sqlite3 "$1" "INSERT INTO message VALUES ('$(sqlq "$2")', '$(sqlq "$3")', ${5:-$OLD}, ${6:-$OLD}, '{\"role\":\"$4\",\"time\":{\"created\":${5:-$OLD}${comp}}${err}}');"
+}
+one_session() { # id time -> the SQL of a session of one message with one text part
+  echo "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES ('$1', 'prj_t', 's', '/tmp/t34proj', 't', '1', $2, $2);"
+  echo "INSERT INTO message VALUES ('m$1', '$1', $2, $2, '{\"role\":\"user\",\"time\":{\"created\":$2}}');"
+  echo "INSERT INTO part VALUES ('p$1', 'm$1', '$1', $2, $2, '{\"type\":\"text\",\"text\":\"é $1\"}');"
+}
+PROBE_SQL="SELECT (SELECT count(*) FROM message WHERE session_id"   # the start of the adapter's probe of one session
+idle_home() { # <name>: a store of the sessions idle10..idle17, all captured, then every probe slowed: the walk takes 2.4 s
+  local t0=$(( NOW_MS - 3 * 3600 * 1000 )) i
+  DB="$SCRATCH/$1.db"; mkdb "$DB"
+  { echo "BEGIN;"; for i in $(seq 10 17); do one_session "idle$i" $((t0 + i)); done; echo "COMMIT;"; } | sqlite3 "$DB"
+  new_home "$1"; use_stub; use_shim
+  oc "$DB" --scan >/dev/null 2>&1 || fail "$1: the first capture of the idle sessions failed"
+  OCENV+=(SHIM_SLEEP_MATCH="$PROBE_SQL" SHIM_SLEEP=0.3)
+}
+mark_names() { find "$CURS" -maxdepth 1 -name '.walk-mark*' -printf '%f %M %l; '; }   # the mark and whatever lies beside it, for the messages
+mark_whole() { # <test> <when>: the mark is a private file of its own, one line that names a session, and no temporary file is left
+  [[ -f "$CURS/.walk-mark" && ! -L "$CURS/.walk-mark" && "$(stat -c %a "$CURS/.walk-mark")" == "600" ]] \
+    || fail "$1: no private regular mark $2: $(mark_names)"
+  [[ "$(wc -l <"$CURS/.walk-mark")" == "1" ]] && grep -Eq $'^[0-9]+\tidle1[0-7]$' "$CURS/.walk-mark" || fail "$1: not a whole mark $2: $(cat "$CURS/.walk-mark")"
+  mark_no_temp "$@"
+}
+mark_no_temp() { ! compgen -G "$CURS/.walk-mark.tmp.*" >/dev/null || fail "$1: a temporary mark is left $2: $(mark_names)"; }
+only_stops() { # <test> <what> <stderr file>...: nothing logged but the last line of a run and a session another run holds
+  local t="$1" w="$2" bad; shift 2
+  bad="$(cat "$@" | grep -v 'stopped cleanly on time: \|: done: \|cursor locked by another run')"
+  [[ -z "$bad" ]] || fail "$t: $w: unexpected log line(s): $(head -3 <<<"$bad")"
 }
 ins_part() { # db id mid sid tc mu data-json
   sqlite3 "$1" "INSERT INTO part VALUES ('$(sqlq "$2")', '$(sqlq "$3")', '$(sqlq "$4")', ${5:-$OLD}, ${6:-$OLD}, '$(sqlq "$7")');"
@@ -1921,15 +1956,10 @@ done
 # (b) sessions already captured, one probe of 0.3 s each, a bound of 1 s: nothing to queue. --verify opens
 # every session again (its cursor is written, empty); --scan only sees that they are unchanged.
 DB="$SCRATCH/t34b.db"; mkdb "$DB"
-one_session() { # id time -> the SQL of a session of one message with one text part
-  echo "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES ('$1', 'prj_t', 's', '/tmp/t34proj', 't', '1', $2, $2);"
-  echo "INSERT INTO message VALUES ('m$1', '$1', $2, $2, '{\"role\":\"user\",\"time\":{\"created\":$2}}');"
-  echo "INSERT INTO part VALUES ('p$1', 'm$1', '$1', $2, $2, '{\"type\":\"text\",\"text\":\"é $1\"}');"
-}
 { echo "BEGIN;"; for i in $(seq 10 21); do one_session "idle$i" $((T0 + i)); done; echo "COMMIT;"; } | sqlite3 "$DB"
 new_home t34idle; use_stub; use_shim
 oc "$DB" --scan >/dev/null 2>&1 || fail "T34: the first capture of the idle sessions failed"
-OCENV+=(MEMOIRE_OPENCODE_RUN_BUDGET_S=1 SHIM_SLEEP_MATCH="SELECT (SELECT count(*) FROM message WHERE session_id" SHIM_SLEEP=0.3)
+OCENV+=(MEMOIRE_OPENCODE_RUN_BUDGET_S=1 SHIM_SLEEP_MATCH="$PROBE_SQL" SHIM_SLEEP=0.3)
 n=0
 for walk in --verify --scan; do
   n=$((n + 1)); n0="$(rec_count)"
@@ -1952,6 +1982,108 @@ oc "$DB" --scan >/dev/null 2>"$SCRATCH/t34.err" && grep -q ': done: ' "$SCRATCH/
 [[ ! -e "$CURS/.walk-mark" ]] || fail "T34: a complete run must remove the mark of an earlier one"
 [[ "$(rec_count)" == "$(rec_ids | wc -l)" ]] || fail "T34: an id was queued twice across the bounded runs"
 pass T34 "a 1.5 s start under a 1 s bound completes the stream; runs with nothing to queue stop on time and the work behind them is reached"
+fi
+
+# =============================================================================
+if run_test T35; then
+echo "== T35 the walk mark is never read or written through a link, and no temporary file of it stays"
+idle_home t35
+VICTIM="$SCRATCH/t35.victim"; VDIR="$SCRATCH/t35.dir"; mkdir -p "$VDIR"
+bounded() { # <when>: one run that stops on its bound with nothing to show, and so leaves a mark
+  : >"$REC/sql.log"
+  ( OCENV+=(MEMOIRE_OPENCODE_RUN_BUDGET_S=1 SHIM_SQL_LOG="$REC/sql.log"); oc "$DB" --scan ) >/dev/null 2>"$SCRATCH/t35.err" || fail "T35: the run failed $1: $(tail -2 "$SCRATCH/t35.err")"
+  grep -q 'stopped cleanly on time' "$SCRATCH/t35.err" || fail "T35: the run did not stop on its bound $1: $(tail -1 "$SCRATCH/t35.err")"
+  only_stops T35 "$1" "$SCRATCH/t35.err"
+}
+# the target holds a mark that names the last session: a run that reads it through the link starts there
+printf '%s\tidle17\n' $((NOW_MS - 3 * 3600 * 1000 + 17)) >"$VICTIM"; cp "$VICTIM" "$VICTIM.want"
+for name in .walk-mark.tmp .walk-mark; do
+  rm -f "$CURS"/.walk-mark*; ln -s "$VICTIM" "$CURS/$name"
+  bounded "with $name a link to a file"
+  cmp -s "$VICTIM" "$VICTIM.want" || fail "T35: a file was written through the link $name: $(cat "$VICTIM")"
+  mark_whole T35 "with $name a link to a file"
+  first="$(grep -F "$PROBE_SQL" "$REC/sql.log" | head -1 | grep -o "idle[0-9]*")"
+  [[ "$first" == "idle10" ]] || fail "T35: with no mark but the link $name the walk must start at the oldest change, not at $first"
+done
+rm -f "$CURS"/.walk-mark*; ln -s "$VDIR" "$CURS/.walk-mark"
+bounded "with the mark a link to a directory"
+[[ -z "$(ls -A "$VDIR")" ]] || fail "T35: the mark was moved into the directory behind a link: $(ls -A "$VDIR")"
+mark_whole T35 "with the mark a link to a directory"
+rm -f "$CURS"/.walk-mark*; ln -s "$VICTIM" "$CURS/.walk-mark"
+oc "$DB" --scan >/dev/null 2>"$SCRATCH/t35.err" || fail "T35: the complete run failed: $(tail -2 "$SCRATCH/t35.err")"
+[[ ! -L "$CURS/.walk-mark" ]] && cmp -s "$VICTIM" "$VICTIM.want" || fail "T35: a complete run must remove the link and leave its target alone"
+# the temporary file of a run killed between its creation and the rename
+: >"$CURS/.walk-mark.tmp.killed"
+bounded "after a killed run"
+mark_whole T35 "after a killed run"
+# a group signal that kills the rename itself, once
+rm -f "$CURS"/.walk-mark*; mkdir -p "$SCRATCH/t35path"
+cat >"$SCRATCH/t35path/mv" <<SHIM
+#!/usr/bin/env bash
+if [[ "\${!#}" == */.walk-mark && ! -e "$SCRATCH/t35.hit" ]]; then : >"$SCRATCH/t35.hit"; kill -TERM 0; sleep 1; exit 143; fi
+exec "$(command -v mv)" "\$@"
+SHIM
+chmod +x "$SCRATCH/t35path/mv"
+OCENV+=(MEMOIRE_OPENCODE_RUN_BUDGET_S=1 PATH="$SCRATCH/t35path:$SCRATCH/shimpath:$PATH")
+oc_prep "$DB"
+( exec setsid "${OCC[@]}" --scan >/dev/null 2>"$SCRATCH/t35.err" ); rc=$?
+[[ -e "$SCRATCH/t35.hit" ]] || fail "T35: the adapter no longer renames its mark into place with mv: this trial tests nothing"
+[[ "$rc" == "0" ]] || fail "T35: a group signal during the rename of the mark must be a clean stop (rc=$rc): $(tail -2 "$SCRATCH/t35.err")"
+only_stops T35 "a group signal during the rename" "$SCRATCH/t35.err"
+mark_whole T35 "after a group signal during the rename"
+pass T35 "links to a file and to a directory untouched and not followed; leftovers of a killed run and of a signal removed"
+fi
+
+# =============================================================================
+if run_test T36; then
+echo "== T36 runs at the same time share the walk mark: whole or absent, never the loss of another run's mark, no error, no temporary file"
+idle_home t36
+start_run() { # <n> [adapter env...]: a run in the background; its pid goes to RUNS, its log to t36.err<n>
+  local n="$1"; shift
+  ( OCENV+=("$@"); oc_prep "$DB"; exec "${OCC[@]}" --scan >/dev/null 2>"$SCRATCH/t36.err$n" ) &
+  RUNS+=("$!")
+}
+wait_runs() { # <what>
+  local p i=0
+  for p in "${RUNS[@]}"; do i=$((i + 1)); wait "$p" || fail "T36: $1: run $i exited $?: $(tail -2 "$SCRATCH/t36.err$i")"; done
+  only_stops T36 "$1" "$SCRATCH"/t36.err*
+  RUNS=(); rm -f "$SCRATCH"/t36.err*
+}
+RUNS=()
+# (a) two runs stop together. The rename of the first waits until the second has come to the mark as well: to
+# its own rename, or to the lock that keeps it from there.
+mkdir -p "$SCRATCH/t36path" "$SCRATCH/t36.at"
+cat >"$SCRATCH/t36path/mv" <<SHIM
+#!/usr/bin/env bash
+me="\${0##*/}"
+if [[ "\$me \${!#}" == mv*/.walk-mark || "\$me \$1" == "flock -w" ]]; then
+  : >"$SCRATCH/t36.at/\$PPID"
+  [[ "\$me" == mv ]] && for ((i = 0; i < 1000; i++)); do (( \$(ls "$SCRATCH/t36.at" | wc -l) >= 2 )) && break; sleep 0.02; done
+fi
+export PATH="$PATH"; exec "\$me" "\$@"
+SHIM
+chmod +x "$SCRATCH/t36path/mv"; ln -sf mv "$SCRATCH/t36path/flock"
+for n in 1 2; do start_run $n MEMOIRE_OPENCODE_RUN_BUDGET_S=1 PATH="$SCRATCH/t36path:$SCRATCH/shimpath:$PATH"; done
+wait_runs "two runs that stop together"
+[[ "$(ls "$SCRATCH/t36.at" | wc -l)" == "2" ]] || fail "T36: the two runs did not both come to the mark: this trial tests nothing"
+mark_whole T36 "after two runs that stop together"
+# (b) a complete run that started before another one left its mark: that mark names work it has not seen
+rm -f "$CURS"/.walk-mark*
+start_run 1 SHIM_GATE="$SCRATCH/t36.gate" SHIM_GATE_MATCH="$PROBE_SQL = 'idle17'"
+run_until T36 "${RUNS[0]}" "$SCRATCH/t36.err1" "the last session of its walk" test -e "$SCRATCH/t36.gate.at"
+( OCENV+=(MEMOIRE_OPENCODE_RUN_BUDGET_S=1); oc "$DB" --scan ) >/dev/null 2>"$SCRATCH/t36.err2" || fail "T36: the bounded run failed: $(tail -2 "$SCRATCH/t36.err2")"
+mark_whole T36 "after the bounded run"
+want="$(cat "$CURS/.walk-mark")"
+: >"$SCRATCH/t36.gate"
+wait_runs "a complete run around a bounded one"
+[[ "$(cat "$CURS/.walk-mark" 2>/dev/null)" == "$want" ]] || fail "T36: a complete run removed the mark that another run left after it had started"
+# (c) four bounded and two complete runs, with nothing to hold them in step
+for n in 1 2 3 4 5 6; do start_run $n MEMOIRE_OPENCODE_RUN_BUDGET_S=$(( n % 3 ? 1 : 0 )); done
+wait_runs "six runs at once"
+if [[ -e "$CURS/.walk-mark" || -L "$CURS/.walk-mark" ]]; then mark_whole T36 "after six runs at once"; else mark_no_temp T36 "after six runs at once"; fi
+oc "$DB" --scan >/dev/null 2>"$SCRATCH/t36.err1" || fail "T36: the last complete run failed: $(tail -2 "$SCRATCH/t36.err1")"
+[[ -z "$(mark_names)" ]] || fail "T36: a complete run on its own must leave nothing of the mark: $(mark_names)"
+pass T36 "two runs that stop together, a complete run around a bounded one, six runs at once"
 fi
 
 # =============================================================================
