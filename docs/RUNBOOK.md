@@ -1897,7 +1897,8 @@ fsynced pending queue, so deletion is custody transfer, not loss.
   file stays distinct.
 - Run: `memoire-forward` (loop), `-once` (single cycle), `-status`
   (client-visible queue depths + last forward status as JSON; needs no
-  URL and never talks to the hub).
+  URL and never talks to the hub). A positional argument (`status` without
+  its dash) is refused with exit code 2 and forwards nothing.
 - Delivery is at-least-once: a crash between ack and local delete
   re-forwards, and hub ingest collapses the duplicate via the UNIQUE
   `idempotency_key` column (hash of `source_adapter:source_event_id`;

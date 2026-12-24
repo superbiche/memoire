@@ -202,6 +202,8 @@ search ranking across engines.
 `memoire-api` starts the service only when it is called with no argument at all.
 `--version` and `--help` print and exit 0; any other flag or argument is refused on
 stderr with exit code 2. None of the three opens the database or touches the queue.
+`memoire-forward` refuses a positional argument the same way, before it reads the
+queue or calls the hub: `memoire-forward status` is an error, not `-status`.
 
 Three habits recur across these tools:
 

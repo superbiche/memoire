@@ -14,11 +14,15 @@
 //	                           forwarder status as JSON, then exit (works
 //	                           without MEMOIRE_FORWARD_URL — it never talks
 //	                           to the hub)
+//
+// A positional argument is refused with exit code 2 before anything is read:
+// `memoire-forward status` is not `-status`.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -31,11 +35,17 @@ import (
 	"memoire/services/api/internal/forwarder"
 )
 
+// errUnexpectedArgument is a refused command line, already reported on stderr.
+var errUnexpectedArgument = errors.New("unexpected argument")
+
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout, logger); err != nil {
+		if errors.Is(err, errUnexpectedArgument) {
+			os.Exit(2)
+		}
 		logger.Error("memoire-forward", "err", err)
 		os.Exit(1)
 	}
@@ -47,6 +57,13 @@ func run(ctx context.Context, args []string, stdout io.Writer, logger *slog.Logg
 	statusOnly := fs.Bool("status", false, "print queue depths + forward status as JSON and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	// Before any configuration is read: everything below creates directories,
+	// and without a flag it forwards the live queue to the hub.
+	if fs.NArg() > 0 {
+		fmt.Fprintf(fs.Output(), "memoire-forward: unexpected argument %q\n", fs.Arg(0))
+		fs.Usage()
+		return errUnexpectedArgument
 	}
 
 	cfg, err := config.Load()
