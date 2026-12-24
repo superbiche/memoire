@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
+# shellcheck disable=SC2006 # backquotes on purpose once the signal trap is set, see `trap on_signal`
 set -uo pipefail
 
 # memoire-capture-opencode.sh — native OpenCode capture-all adapter. It reads
@@ -581,6 +582,17 @@ cleanup() {
 }
 on_signal() { STOP_REQUESTED=1; }
 trap cleanup EXIT
+# FROM HERE ON, `...` AND NEVER $(...), <(...) OR >(...). To expand one of those
+# three, bash runs its parser on the text, and up to 5.2 the parser first runs
+# the traps of pending signals: the handler is then parsed as the inside of the
+# substitution ("trap: line 2: unexpected EOF while looking for matching `)'").
+# The stop is lost, an extra line is logged, and the command being expanded can be
+# abandoned, the main loop with it: the run then says "done" with sessions unread.
+# A signal hits this between the start of a command and the parse, or while an
+# earlier substitution of the same command runs. Backquotes are delimited without
+# the parser. Fixed in bash 5.3 (parse_command() leaves traps pending inside a
+# substitution). A $(...) nested in backquotes is fine: the child expands it, and
+# it has no trap. T21 checks this rule.
 trap on_signal TERM INT HUP
 
 # A full or unwritable scratch directory: one log line, exit 1, nothing else.
@@ -589,9 +601,9 @@ trap on_signal TERM INT HUP
 scratch_ok() {
   local probe="$WORK_DIR/.probe" avail
   (( STOP_REQUESTED )) && return 0   # a helper killed by the signal proves nothing about the disk
-  head -c 65536 /dev/zero >"$probe" 2>/dev/null && [[ "$(stat -c %s -- "$probe" 2>/dev/null)" == "65536" ]] || { rm -f "$probe" 2>/dev/null; return 1; }
+  head -c 65536 /dev/zero >"$probe" 2>/dev/null && [[ "`stat -c %s -- "$probe" 2>/dev/null`" == "65536" ]] || { rm -f "$probe" 2>/dev/null; return 1; }
   rm -f "$probe" 2>/dev/null
-  avail="$(df -B1 --output=avail "$WORK_DIR" 2>/dev/null | tail -n 1 | tr -dc '0-9')"
+  avail="`df -B1 --output=avail "$WORK_DIR" 2>/dev/null | tail -n 1 | tr -dc '0-9'`"
   [[ -z "$avail" ]] || (( avail >= 1048576 ))
 }
 scratch_fail() { # what failed
@@ -618,19 +630,19 @@ ACTIVE_URI=""
 choose_uri() { # sets ACTIVE_URI and DB_SOURCE (no subshell: the globals must survive)
   if [[ "$ON_FALLBACK" == "1" ]]; then
     DB_SOURCE="fallback-archive"; SRC="f"
-    ACTIVE_URI="file:$(uri_escape "$DB_FALLBACK")?immutable=1"
+    ACTIVE_URI="file:`uri_escape "$DB_FALLBACK"`?immutable=1"
     return 0
   fi
   SRC="p"
   # Evaluated at every read: a writer may appear or vanish.
   if [[ -e "$DB_PARAM-wal" && -e "$DB_PARAM-shm" ]]; then
     DB_SOURCE="primary-ro"
-    ACTIVE_URI="file:$(uri_escape "$DB_PARAM")?mode=ro"
+    ACTIVE_URI="file:`uri_escape "$DB_PARAM"`?mode=ro"
   else
     # No writer beside the file: immutable=1 creates no -wal/-shm in the
     # harness data directory (a mode=ro open of a WAL database would).
     DB_SOURCE="primary-immutable"
-    ACTIVE_URI="file:$(uri_escape "$DB_PARAM")?immutable=1"
+    ACTIVE_URI="file:`uri_escape "$DB_PARAM"`?immutable=1"
   fi
 }
 
@@ -661,7 +673,7 @@ sq_run() { # uri sql outfile
 SELECT '$END_MARK';" >"$3" 2>"$ERR_FILE"
   rc=$?
   (( rc == 0 )) || return "$rc"
-  if [[ "$(tail -n 1 "$3" 2>/dev/null)" != "$END_MARK" ]]; then
+  if [[ "`tail -n 1 "$3" 2>/dev/null`" != "$END_MARK" ]]; then
     scratch_ok || scratch_fail "a read came back incomplete"
     echo "Error: incomplete output (no end marker)" >"$ERR_FILE"
     return 1
@@ -673,7 +685,7 @@ SELECT '$END_MARK';" >"$3" 2>"$ERR_FILE"
 err_class() { # rc -> open|busy|readonly|corrupt|other (from the sqlite error text)
   local rc="$1" e
   [[ "$rc" == "124" ]] && { echo busy; return; }
-  e="$(head -c 2000 "$ERR_FILE" 2>/dev/null | tr 'A-Z' 'a-z')"
+  e="`head -c 2000 "$ERR_FILE" 2>/dev/null | tr 'A-Z' 'a-z'`"
   case "$e" in
     *malformed*|*corrupt*) echo corrupt ;;
     *"unable to open"*|*"cannot open"*|*"not a database"*|*"no such file"*) echo open ;;
@@ -701,11 +713,11 @@ read_db() {
   for attempt in 1 2; do
     # The builder and the timers run in subshells: one killed by a group signal
     # is a requested stop (rc 2), not a builder failure and not a read failure.
-    sql="$("$builder" "$@")" || { (( STOP_REQUESTED )) && return 2; log "internal error: cannot build a statement"; return 1; }
+    sql="`"$builder" "$@"`" || { (( STOP_REQUESTED )) && return 2; log "internal error: cannot build a statement"; return 1; }
     choose_uri
-    t0="$(now_ms)"; [[ "$t0" =~ ^[0-9]+$ ]] || { (( STOP_REQUESTED )) && return 2; t0=0; }
+    t0="`now_ms`"; [[ "$t0" =~ ^[0-9]+$ ]] || { (( STOP_REQUESTED )) && return 2; t0=0; }
     sq_run "$ACTIVE_URI" "$sql" "$out"; rc=$?
-    t1="$(now_ms)"; [[ "$t1" =~ ^[0-9]+$ ]] || t1=$t0
+    t1="`now_ms`"; [[ "$t1" =~ ^[0-9]+$ ]] || t1=$t0
     READ_MS=$(( t1 - t0 ))
     READ_COUNT=$(( READ_COUNT + 1 ))
     T_READ=$(( T_READ + READ_MS ))
@@ -715,9 +727,9 @@ read_db() {
     (( STOP_REQUESTED )) && return 2
     (( rc == 0 )) && return 0
     if [[ "$ON_FALLBACK" == "0" && "$attempt" == "1" ]]; then
-      cls="$(err_class "$rc")"
+      cls="`err_class "$rc"`"
       if [[ "$cls" != "other" ]]; then
-        log "primary database $cls error (rc=$rc): $(head -c 300 "$ERR_FILE" | tr '\n' ' '); falling back to the archive copy (immutable=1)"
+        log "primary database $cls error (rc=$rc): `head -c 300 "$ERR_FILE" | tr '\n' ' '`; falling back to the archive copy (immutable=1)"
         ON_FALLBACK=1
         choose_uri
         if [[ -n "${SOURCE_HOOK:-}" ]] && ! "$SOURCE_HOOK"; then
@@ -730,7 +742,7 @@ read_db() {
     fi
     break
   done
-  log "read failed (rc=$rc): $(head -c 300 "$ERR_FILE" | tr '\n' ' ')"
+  log "read failed (rc=$rc): `head -c 300 "$ERR_FILE" | tr '\n' ' '`"
   return 1
 }
 
@@ -875,7 +887,7 @@ MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
 memoire_resolve_v() { # dir  (root/source ride the batch for identity-conflict detection)
   local out
   MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
-  if out="$("$RESOLVER" --verbose "$1" 2>/dev/null)" && [[ -n "$out" ]]; then
+  if out="`"$RESOLVER" --verbose "$1" 2>/dev/null`" && [[ -n "$out" ]]; then
     IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
   fi
   if [[ -z "$MRP_KEY" ]]; then
@@ -887,7 +899,7 @@ memoire_resolve_v() { # dir  (root/source ride the batch for identity-conflict d
 declare -A CAPTURE_OFF_CACHE
 capture_off() { # dir — off ONLY on an explicit "off" (fail-open)
   if [[ -z "${CAPTURE_OFF_CACHE[$1]:-}" ]]; then
-    if [[ "$("$RESOLVER" --capture-enabled "$1" 2>/dev/null)" == "off" ]]; then
+    if [[ "`"$RESOLVER" --capture-enabled "$1" 2>/dev/null`" == "off" ]]; then
       CAPTURE_OFF_CACHE[$1]=1
     else
       CAPTURE_OFF_CACHE[$1]=0
@@ -916,17 +928,17 @@ spill_probe() {
   SP_REASON="" SP_REAL="" SP_SIZE=0
   [[ "$p" == /* ]] || { SP_REASON=not_absolute; return 1; }
   if [[ -z "$TOOL_REAL" ]]; then
-    TOOL_REAL="$(realpath -e -- "$TOOL_OUT_DIR" 2>/dev/null || true)"
-    TOOL_FB_REAL="$(realpath -e -- "$TOOL_OUT_FALLBACK" 2>/dev/null || true)"
+    TOOL_REAL="`realpath -e -- "$TOOL_OUT_DIR" 2>/dev/null || true`"
+    TOOL_FB_REAL="`realpath -e -- "$TOOL_OUT_FALLBACK" 2>/dev/null || true`"
   fi
   [[ -n "$TOOL_REAL$TOOL_FB_REAL" ]] || { SP_REASON=no_tool_output_dir; return 1; }
-  real="$(realpath -e -- "$p" 2>/dev/null)" || real=""
+  real="`realpath -e -- "$p" 2>/dev/null`" || real=""
   if [[ -z "$real" ]]; then
     # Missing in the live directory: the archive copy keeps the same name.
     base="${p##*/}"
     if [[ -n "$TOOL_FB_REAL" && "$base" =~ ^[A-Za-z0-9_.-]+$ && "$base" != "." && "$base" != ".." \
           && ( "${p%/*}" == "$TOOL_OUT_DIR" || "${p%/*}" == "$TOOL_REAL" ) ]]; then
-      real="$(realpath -e -- "$TOOL_FB_REAL/$base" 2>/dev/null)" || real=""
+      real="`realpath -e -- "$TOOL_FB_REAL/$base" 2>/dev/null`" || real=""
     fi
     [[ -n "$real" ]] || { SP_REASON=missing; return 1; }
   fi
@@ -937,7 +949,7 @@ spill_probe() {
   else SP_REASON=outside_dir; return 1
   fi
   [[ -f "$real" && ! -L "$real" ]] || { SP_REASON=not_regular_file; return 1; }
-  size="$(stat -c %s -- "$real" 2>/dev/null)" || { SP_REASON=read_failed; return 1; }
+  size="`stat -c %s -- "$real" 2>/dev/null`" || { SP_REASON=read_failed; return 1; }
   [[ "$size" =~ ^[0-9]+$ ]] || { SP_REASON=read_failed; return 1; }
   (( size <= SPILL_MAX )) || { SP_REASON=too_large; return 1; }
   SP_REAL="$real" SP_SIZE="$size"
@@ -951,7 +963,7 @@ spill_copy() {
   rm -f "$SP_COPY"
   timeout 30 dd if="$SP_REAL" of="$SP_COPY" bs=1M iflag=nofollow,nonblock status=none 2>/dev/null \
     || { scratch_ok || scratch_fail "a spill copy"; SP_REASON=read_failed; return 1; }
-  want="$(stat -c %s -- "$SP_COPY" 2>/dev/null)" || want=-1
+  want="`stat -c %s -- "$SP_COPY" 2>/dev/null`" || want=-1
   [[ "$want" == "$SP_SIZE" ]] || { scratch_ok || scratch_fail "a spill copy"; SP_REASON=read_failed; return 1; }
   return 0
 }
@@ -1003,8 +1015,8 @@ spill_prepare() {
     local idx=0
     for (( k = i; k < j; k++ )); do
       IFS=$'\t' read -r n b64id b64path <<<"${lines[k]}"
-      key="$(printf '%s' "$b64id" | base64 -d 2>/dev/null)"
-      path="$(printf '%s' "$b64path" | base64 -d 2>/dev/null)"
+      key="`printf '%s' "$b64id" | base64 -d 2>/dev/null`"
+      path="`printf '%s' "$b64path" | base64 -d 2>/dev/null`"
       spill_probe "$path"; rc=$?
       probe_rc[idx]=$rc; probe_reason[idx]="$SP_REASON"; probe_real[idx]="$SP_REAL"; probe_size[idx]="$SP_SIZE"; probe_key[idx]="$key"
       (( rc == 0 )) && rowsum=$(( rowsum + SP_SIZE ))
@@ -1281,13 +1293,13 @@ reset_cursor() {
 read_cursor() { # session id; loads the slot of the source in use. A cursor file is an input: every field is validated
   reset_cursor
   local f line
-  f="$(cursor_file "$1")"
+  f="`cursor_file "$1"`"
   [[ -f "$f" ]] || return 0
   # every field is prefixed with x: `read` with a tab IFS collapses empty fields
-  line="$(jq -r --arg s "$SRC" 'select(.v == 3) | (.[$s] // {}) as $c
+  line="`jq -r --arg s "$SRC" 'select(.v == 3) | (.[$s] // {}) as $c
       | ["x" + ($c.mu // 0 | tostring), "x" + ($c.k // ""), "x" + ($c.idhex // ""),
          "x" + ($c.facts_mu // 0 | tostring), "x" + ($c.todo // ""), "x" + ($c.inputs_mu // 0 | tostring),
-         "x" + ($c.epoch_id // ""), "x" + ($c.perm_mu // 0 | tostring), "x" + ($c.done_sig // "")] | @tsv' "$f" 2>/dev/null)" || line=""
+         "x" + ($c.epoch_id // ""), "x" + ($c.perm_mu // 0 | tostring), "x" + ($c.done_sig // "")] | @tsv' "$f" 2>/dev/null`" || line=""
   if [[ -z "$line" ]]; then
     log "$1: cursor unreadable or of another version, restarting the session (ids are stable)"
     return 0
@@ -1316,13 +1328,13 @@ BATCHES_DONE=0
 write_cursor() { # session id; state in CUR_* and $TURNS_FILE; the other slot is kept as read. tmp + rename.
   [[ "$DRY_RUN" == "1" ]] && return 0
   local f tmp try
-  f="$(cursor_file "$1")"
+  f="`cursor_file "$1"`"
   for try in 1 2 3; do
-    tmp="$(mktemp "$f.tmp.XXXXXX" 2>/dev/null)" || { CURSOR_FAILED=1; return 1; }
+    tmp="`mktemp "$f.tmp.XXXXXX" 2>/dev/null`" || { CURSOR_FAILED=1; return 1; }
     if jq -n --arg sid "$1" --arg src "$SRC" --argjson mu "$CUR_MU" --arg k "$CUR_K" --arg ix "$CUR_IX" \
           --argjson facts "$CUR_FACTS" --arg todo "$CUR_TODO" --argjson inputs "$CUR_INPUTS" \
           --arg epoch "$CUR_EPOCH" --argjson perm "$CUR_PERM" --arg dsig "$CUR_DSIG" \
-          --slurpfile other "$OTHER_SLOT" --slurpfile turns "$TURNS_FILE" --arg u "$(date -Is)" --arg schema "$SCHEMA" \
+          --slurpfile other "$OTHER_SLOT" --slurpfile turns "$TURNS_FILE" --arg u "`date -Is`" --arg schema "$SCHEMA" \
           '{mu: $mu, k: $k, idhex: $ix, facts_mu: $facts, todo: $todo, inputs_mu: $inputs,
             epoch_id: $epoch, perm_mu: $perm, done_sig: $dsig, schema: $schema} as $cur
            | {v: 3, session_id: $sid}
@@ -1474,10 +1486,10 @@ chunk_sql() { # sid cmu ck cix lim budget cut
   else
     q="$CHUNK_SQL"
     q="${q//@PTYPE@/$P_TYPE}"; q="${q//@PSTATUS@/$P_STATUS}"; q="${q//@PTEXT@/$P_TEXT}"
-    q="${q//@IDOK_C_MID@/$(idok mid)}"
+    q="${q//@IDOK_C_MID@/`idok mid`}"
     q="${q//@MPLEN@/${#MEMOIRE_PART_PREFIX}}"; q="${q//@MPFX@/$MEMOIRE_PART_PREFIX}"
   fi
-  q="${q//@IDOK_C_ID@/$(idok id)}"
+  q="${q//@IDOK_C_ID@/`idok id`}"
   q="${q//@SID@/$1}"; q="${q//@CMU@/$2}"; q="${q//@CK@/$3}"; q="${q//@CIX@/$4}"
   q="${q//@LIM@/$5}"; q="${q//@BUDGET@/$6}"; q="${q//@CUT@/$7}"
   printf '%s' "$q"
@@ -1534,7 +1546,7 @@ sig_expr() { # session id column expression
 # touches `part`.
 select_sql() { # last_rowid explicit_filter
   printf '%s' "WITH b AS MATERIALIZED (SELECT s.rowid AS rid, s.id AS id, s.time_updated AS tu FROM $ST s WHERE s.rowid > $1 $2 ORDER BY s.rowid LIMIT $SEL_BATCH)
-SELECT rid || '|' || CASE WHEN $(idok id) THEN id ELSE '' END || '|' || tu || '|'
+SELECT rid || '|' || CASE WHEN `idok id` THEN id ELSE '' END || '|' || tu || '|'
   || COALESCE((SELECT m.time_updated FROM $MT m WHERE m.session_id = b.id ORDER BY m.time_created DESC, m.id DESC LIMIT 1), 0)
 FROM b ORDER BY rid;"
 }
@@ -1555,7 +1567,7 @@ probe_sql() { # sid
   || '|' || COALESCE((SELECT min(json_extract(j.value, '\$.time.created')) FROM session_message m, json_each(m.data, '\$.content') j
         WHERE m.id = $newest AND m.time_updated > $NOW_MS - $STUCK_MS AND m.type = 'assistant' AND $M_VALID
           AND json_extract(j.value, '\$.type') = 'tool' AND json_extract(j.value, '\$.state.status') IN ('pending', 'running', 'streaming')), '')
-  || '|' || $(sig_expr "'$sid'");"
+  || '|' || `sig_expr "'$sid'"`;"
     return 0
   fi
   printf '%s' "SELECT (SELECT count(*) FROM message WHERE session_id = '$sid')
@@ -1566,7 +1578,7 @@ probe_sql() { # sid
   || '|' || COALESCE((SELECT min(json_extract(p.data, '\$.state.time.start')) FROM part p
         WHERE p.message_id = $newest AND p.time_updated > $NOW_MS - $STUCK_MS
           AND $P_TYPE = 'tool' AND $P_STATUS IN ('pending', 'running')), '')
-  || '|' || $(sig_expr "'$sid'");"
+  || '|' || `sig_expr "'$sid'"`;"
 }
 
 # After a session is read to the end: is there still a row newer than the
@@ -1603,7 +1615,7 @@ CUT_MS=$(( NOW_MS - QUIET_MS ))
 
 # The wall-time bound never fires before the first batch is durable: a run
 # always makes progress, whatever the budget or the startup cost.
-run_deadline_hit() { (( RUN_BUDGET_S > 0 && BATCHES_DONE > 0 && $(now_ms) - START_MS >= RUN_BUDGET_S * 1000 )); }
+run_deadline_hit() { (( RUN_BUDGET_S > 0 && BATCHES_DONE > 0 && `now_ms` - START_MS >= RUN_BUDGET_S * 1000 )); }
 should_stop() { # sets STOP_REASON
   if (( STOP_REQUESTED )); then STOP_REASON=signal; return 0; fi
   if run_deadline_hit; then STOP_REASON=time; return 0; fi
@@ -1634,7 +1646,7 @@ hook_reload_slot() { [[ -n "$SID" ]] && read_cursor "$SID"; return 0; }
 # not a failure.
 queue_items() {
   local total rc
-  total="$(wc -l <"$1")"
+  total="`wc -l <"$1"`"
   WROTE=0
   QUEUE_INTERRUPTED=0
   if [[ ! "$total" =~ ^[0-9]+$ ]]; then   # a helper killed by a group signal must not read as "nothing to write"
@@ -1651,15 +1663,15 @@ queue_items() {
     BATCHES_DONE=$((BATCHES_DONE + 1))
     return 0
   fi
-  local q0; q0="$(now_ms)"
+  local q0; q0="`now_ms`"
   "$QUEUE_BIN" -batch-file "$1" >"$WRITTEN" 2>"$WORK_DIR/queue.err"; rc=$?
-  T_QUEUE=$(( T_QUEUE + $(now_ms) - q0 ))
-  WROTE="$(wc -l <"$WRITTEN")"
+  T_QUEUE=$(( T_QUEUE + `now_ms` - q0 ))
+  WROTE="`wc -l <"$WRITTEN"`"
   [[ "$WROTE" =~ ^[0-9]+$ ]] || WROTE=0
   if (( rc != 0 || WROTE != total )); then
     if (( STOP_REQUESTED )); then QUEUE_INTERRUPTED=1; return 1; fi
     scratch_ok || scratch_fail "a queue write"
-    log "$SID: queue write failed after $WROTE of $total item(s): $(head -c 300 "$WORK_DIR/queue.err" | tr '\n' ' ')"
+    log "$SID: queue write failed after $WROTE of $total item(s): `head -c 300 "$WORK_DIR/queue.err" | tr '\n' ' '`"
     return 1
   fi
   BATCHES_DONE=$((BATCHES_DONE + 1))
@@ -1673,8 +1685,8 @@ lock_session() { # 0 = lock held (or none needed), 1 = another run has it
   session_lock_held=0
   [[ "$DRY_RUN" == "0" ]] || return 0
   command -v flock >/dev/null 2>&1 || return 0
-  touch "$(cursor_lock_file "$1")" 2>/dev/null || return 0
-  { exec 9>"$(cursor_lock_file "$1")"; } 2>/dev/null || return 0
+  touch "`cursor_lock_file "$1"`" 2>/dev/null || return 0
+  { exec 9>"`cursor_lock_file "$1"`"; } 2>/dev/null || return 0
   if flock -n 9 2>/dev/null; then session_lock_held=1; return 0; fi
   { exec 9>&-; } 2>/dev/null
   return 1
@@ -1686,7 +1698,7 @@ BAD_ROW_LOGS=0
 # the blob as base64 (raw_blob, blob: true) and counted (blobs in the summary).
 note_blob_rows() {
   local n
-  n="$(awk -F'\t' '$7 == 1 {c++} END {print c+0}' "$1")"
+  n="`awk -F'\t' '$7 == 1 {c++} END {print c+0}' "$1"`"
   [[ "$n" =~ ^[0-9]+$ ]] && BLOB_ROWS=$(( BLOB_ROWS + n ))
   return 0
 }
@@ -1694,14 +1706,15 @@ note_blob_rows() {
 # (by the hex of the id, never the raw value), and produce no event.
 note_bad_rows() {
   local n hx
-  n="$(awk -F'\t' '$6 == "" {c++} END {print c+0}' "$1")"
+  n="`awk -F'\t' '$6 == "" {c++} END {print c+0}' "$1"`"
   (( n > 0 )) || return 0
   REJECTED_ROWS=$(( REJECTED_ROWS + n ))
+  awk -F'\t' '$6 == "" {print $4}' "$1" >"$WORK_DIR/bad-rows.txt"
   while IFS=$'\t' read -r hx; do
     (( BAD_ROW_LOGS < 20 )) || break
     BAD_ROW_LOGS=$(( BAD_ROW_LOGS + 1 ))
     log "$SID: skipping a row whose id is not [A-Za-z0-9_.-]{1,100} (id hex ${hx:0:64})"
-  done < <(awk -F'\t' '$6 == "" {print $4}' "$1")
+  done <"$WORK_DIR/bad-rows.txt"
 }
 
 # process_session SID TU DSIG -> 0 (ok, held, or stopped) / 1 (failed). One
@@ -1732,7 +1745,7 @@ process_session() {
     unlock_session
     return 1
   fi
-  SESS_DIR="$(jq -r 'select(.a == "dir") | .directory // ""' "$AUX_FILE" 2>/dev/null | head -n 1)"
+  SESS_DIR="`jq -r 'select(.a == "dir") | .directory // ""' "$AUX_FILE" 2>/dev/null | head -n 1`"
   if ! grep -q '"a":"dir"' "$AUX_FILE" 2>/dev/null; then
     (( STOP_REQUESTED )) || log "$SID: session row vanished, skipping"
     unlock_session
@@ -1748,7 +1761,7 @@ process_session() {
     if [[ -n "$V2_FLOOR_OVERRIDE" ]]; then
       SESSION_FLOOR="$V2_FLOOR_OVERRIDE"
     else
-      SESSION_FLOOR="$(jq -r 'select(.a == "floor") | .v' "$AUX_FILE" 2>/dev/null | head -n 1)"
+      SESSION_FLOOR="`jq -r 'select(.a == "floor") | .v' "$AUX_FILE" 2>/dev/null | head -n 1`"
       [[ "$SESSION_FLOOR" =~ ^[0-9]+$ ]] || SESSION_FLOOR=0
     fi
   fi
@@ -1762,9 +1775,9 @@ process_session() {
   [[ -z "$MRP_KEY" ]] && MRP_KEY="opencode-unknown"
   set_jq_args
 
-  local ehash="" out st
+  local ehash="" out st smcount=""
   if grep -q '"a":"epoch"' "$AUX_FILE" 2>/dev/null; then
-    ehash="$(jq -c 'select(.a == "epoch") | .row' "$AUX_FILE" | sha256sum | cut -c1-16)"
+    ehash="`jq -c 'select(.a == "epoch") | .row' "$AUX_FILE" | sha256sum | cut -c1-16`"
     if [[ ! "$ehash" =~ ^[0-9a-f]{16}$ ]]; then
       if (( STOP_REQUESTED )); then unlock_session; return 0; fi
       log "$SID: cannot digest the context epoch"; unlock_session; return 1
@@ -1776,18 +1789,20 @@ process_session() {
         --arg epochhash "$ehash" "$JQ_LIB"$'\n'"$JQ_AUX" "$AUX_FILE" >"$out" 2>"$WORK_DIR/jq.err"; then
     if (( STOP_REQUESTED )); then unlock_session; return 0; fi
     scratch_ok || scratch_fail "the session-level mapping"
-    log "$SID: session-level mapping failed: $(head -c 200 "$WORK_DIR/jq.err" | tr '\n' ' ')"
+    log "$SID: session-level mapping failed: `head -c 200 "$WORK_DIR/jq.err" | tr '\n' ' '`"
     unlock_session
     return 1
   fi
-  st="$(tail -n 1 "$out")"
+  st="`tail -n 1 "$out"`"
   if [[ -z "$st" ]] || ! head -n -1 "$out" >"$ITEMS"; then
     if (( STOP_REQUESTED )); then unlock_session; return 0; fi
     scratch_ok || scratch_fail "the session-level items"
     log "$SID: cannot split the session-level items"; unlock_session; return 1
   fi
   if (( STOP_REQUESTED )); then unlock_session; return 0; fi
-  if [[ "$SCHEMA" == "v1" ]] && (( $(jq -r '._state.smcount // 0' <<<"$st") > 0 )); then
+  # a jq killed by a group signal prints nothing: no count, not a syntax error
+  [[ "$SCHEMA" == "v1" ]] && smcount="`jq -r '._state.smcount // 0' <<<"$st"`"
+  if [[ "$smcount" =~ ^[0-9]+$ ]] && (( smcount > 0 )); then
     log "WARNING: session_message holds unmapped row(s) for session $SID — a v2 store read in v1 mode; run with --schema auto"
   fi
   if grep -q '"a":"input"' "$AUX_FILE" 2>/dev/null; then
@@ -1796,7 +1811,7 @@ process_session() {
   if queue_items "$ITEMS"; then
     EMITTED_TOTAL=$((EMITTED_TOTAL + WROTE))
     local f t i e p
-    IFS=$'\t' read -r f t i e p < <(jq -r '._state | ["x" + (.facts_mu | tostring), "x" + .todo, "x" + (.inputs_mu | tostring), "x" + .epoch_id, "x" + (.perm_mu | tostring)] | @tsv' <<<"$st")
+    IFS=$'\t' read -r f t i e p <<<"`jq -r '._state | ["x" + (.facts_mu | tostring), "x" + .todo, "x" + (.inputs_mu | tostring), "x" + .epoch_id, "x" + (.perm_mu | tostring)] | @tsv' <<<"$st"`"
     CUR_FACTS="${f#x}" CUR_TODO="${t#x}" CUR_INPUTS="${i#x}" CUR_EPOCH="${e#x}" CUR_PERM="${p#x}"
     write_cursor "$SID" || { (( STOP_REQUESTED )) || log "$SID: cursor write failed"; }
   else
@@ -1821,7 +1836,7 @@ process_session() {
     if (( rc == 2 )); then break; fi
     if (( rc != 0 )); then sess_fail=1; break; fi
     adapt_budget
-    nrows="$(wc -l <"$ROWS_TSV")"
+    nrows="`wc -l <"$ROWS_TSV"`"
     if [[ ! "$nrows" =~ ^[0-9]+$ ]]; then   # killed by a group signal: not an empty read
       (( STOP_REQUESTED )) || { scratch_ok || scratch_fail "a read"; log "$SID: cannot count the rows of a read"; sess_fail=1; }
       break
@@ -1835,7 +1850,7 @@ process_session() {
         read_db "$WORK_DIR/tail.out" tail_sql_g; rc=$?
         if (( rc == 2 )); then break; fi
         if (( rc != 0 )); then sess_fail=1; break; fi
-        newer="$(head -n 1 "$WORK_DIR/tail.out")"
+        newer="`head -n 1 "$WORK_DIR/tail.out"`"
         if [[ "$SRC" == "p" && "$newer" == "0" ]]; then
           CUR_DSIG="$dsig"
           write_cursor "$SID" || { (( STOP_REQUESTED )) || { log "$SID: cursor write failed"; sess_fail=1; }; }
@@ -1852,7 +1867,7 @@ process_session() {
       log "$SID: cannot split a batch"; sess_fail=1; break
     fi
     rm -f "$ROWS_TSV"
-    njson="$(wc -l <"$ROWS_JSONL")"
+    njson="`wc -l <"$ROWS_JSONL"`"
     if [[ "$njson" != "$nrows" ]]; then
       (( STOP_REQUESTED )) && break
       scratch_ok || scratch_fail "the rows of a batch"
@@ -1861,7 +1876,7 @@ process_session() {
     fi
     note_bad_rows "$POS_TSV"
     note_blob_rows "$POS_TSV"
-    local m0; m0="$(now_ms)"
+    local m0; m0="`now_ms`"
     if ! spill_prepare "$ROWS_JSONL"; then
       (( STOP_REQUESTED )) && break
       sess_fail=1; break
@@ -1873,19 +1888,19 @@ process_session() {
           --argjson cutrow "$SPILL_CUT" "$JQ_LIB"$'\n'"$jq_events" "$ROWS_JSONL" >"$ITEMS" 2>"$WORK_DIR/jq.err"; then
       (( STOP_REQUESTED )) && break
       scratch_ok || scratch_fail "the events of a batch"
-      log "$SID: mapping failed: $(head -c 300 "$WORK_DIR/jq.err" | tr '\n' ' ')"
+      log "$SID: mapping failed: `head -c 300 "$WORK_DIR/jq.err" | tr '\n' ' '`"
       sess_fail=1; break
     fi
     rm -f "$ROWS_JSONL"
     if (( STOP_REQUESTED )); then break; fi   # any helper killed by the signal is behind us: queue nothing tainted
-    T_MAP=$(( T_MAP + $(now_ms) - m0 ))
+    T_MAP=$(( T_MAP + `now_ms` - m0 ))
     limit_rows="$nrows"
     (( SPILL_CUT > 0 )) && limit_rows=$(( SPILL_CUT - 1 ))   # the deferred part is read again
     done_rows="$limit_rows"
     if ! queue_items "$ITEMS"; then
       # the cursor holds at the row before the first item that was not written
       if (( ! QUEUE_INTERRUPTED )); then sess_fail=1; fi
-      fail_row="$(sed -n "$((WROTE + 1))p;$((WROTE + 1))q" "$ITEMS" | head -c 64 | sed -n 's/^{"_row":\([0-9][0-9]*\).*/\1/p')"
+      fail_row="`sed -n "$((WROTE + 1))p;$((WROTE + 1))q" "$ITEMS" | head -c 64 | sed -n 's/^{"_row":\([0-9][0-9]*\).*/\1/p'`"
       if [[ "$fail_row" =~ ^[0-9]+$ ]] && (( fail_row >= 1 && fail_row <= nrows )); then
         done_rows=$(( fail_row - 1 ))
       else
@@ -1905,7 +1920,7 @@ process_session() {
         (( STOP_REQUESTED )) || { scratch_ok || scratch_fail "the turn list"; log "$SID: cannot record the turns of a batch"; sess_fail=1; }
         break
       fi
-      pos="$(sed -n "${done_rows}p" "$POS_TSV")"
+      pos="`sed -n "${done_rows}p" "$POS_TSV"`"
       IFS=$'\t' read -r _ row_mu row_k row_ix _ <<<"$pos"
       if [[ ! "$row_mu" =~ ^[0-9]+$ || ! "$row_k" =~ ^[mps]$ || ! "$row_ix" =~ ^[0-9A-F]+$ ]]; then
         (( STOP_REQUESTED )) && break
@@ -1928,7 +1943,7 @@ process_session() {
 SINCE_MS=0
 if [[ "$FULL" == "0" && "$EXPLICIT" == "0" ]]; then
   if [[ -n "$SINCE_SPEC" ]]; then
-    since_s="$(date -d "$SINCE_SPEC" +%s 2>/dev/null)" \
+    since_s="`date -d "$SINCE_SPEC" +%s 2>/dev/null`" \
       || { log "unparsable --since spec: $SINCE_SPEC"; exit 2; }
     SINCE_MS=$(( since_s * 1000 ))
   else
@@ -1960,7 +1975,7 @@ fi
 if [[ "$DRY_RUN" == "0" ]]; then
   mkdir -p "$CURSOR_DIR" 2>/dev/null
   chmod 700 "$CURSOR_DIR" 2>/dev/null
-  chmod 700 "$(dirname "$CURSOR_DIR")" 2>/dev/null
+  chmod 700 "`dirname "$CURSOR_DIR"`" 2>/dev/null
 fi
 
 : >"$SESSIONS_TSV"
@@ -2007,7 +2022,7 @@ finish() { # exit code
 }
 summary_line() {
   local t=""
-  [[ "${MEMOIRE_OPENCODE_TIMING:-0}" == "1" ]] && t=" total_ms=$(( $(now_ms) - NOW_MS )) read_ms=$T_READ map_ms=$T_MAP queue_ms=$T_QUEUE"
+  [[ "${MEMOIRE_OPENCODE_TIMING:-0}" == "1" ]] && t=" total_ms=$(( `now_ms` - NOW_MS )) read_ms=$T_READ map_ms=$T_MAP queue_ms=$T_QUEUE"
   printf 'source=%s schema=%s sessions=%s events=%s rows=%s failed_sessions=%s rejected=%s rejected_rows=%s blobs=%s skipped_gated=%s skipped_unchanged=%s candidates=%s reads=%s max_read_ms=%s stopped=%s left=%s dry_run=%s%s' \
     "$DB_SOURCE" "$SCHEMA" "$PROCESSED" "$EMITTED_TOTAL" "$ROWS_TOTAL" "$FAILED_SESSIONS" "$REJECTED" "$REJECTED_ROWS" "$BLOB_ROWS" \
     "$SKIPPED_GATED" "$SKIPPED_UNCHANGED" "${TOTAL_CAND:-0}" "$READ_COUNT" "$READ_MAX_MS" "${STOP_REASON:-none}" "$LEFT" "$DRY_RUN" "$t"
@@ -2016,17 +2031,17 @@ summary_line() {
 TOTAL_CAND=0
 if (( SEL_INTERRUPTED )); then
   STOP_REASON=signal
-  log "stopped cleanly on signal: cursors written, 0 session(s) left for the next run; $(summary_line)"
+  log "stopped cleanly on signal: cursors written, 0 session(s) left for the next run; `summary_line`"
   finish 0
 fi
 if [[ "$SEL_FAILED" == "1" ]]; then
   FAILED_SESSIONS=0
-  log "done: $(summary_line) selection=failed"
+  log "done: `summary_line` selection=failed"
   finish 1
 fi
 
 sort -t$'\t' -k1,1n -k2,2 "$SESSIONS_TSV" >"$WORK_DIR/sessions.sorted" || { scratch_ok || scratch_fail "the candidate list"; }
-TOTAL_CAND="$(wc -l <"$WORK_DIR/sessions.sorted")"
+TOTAL_CAND="`wc -l <"$WORK_DIR/sessions.sorted"`"
 SEEN=0
 SESSION_DONE=0
 while IFS=$'\t' read -r -u 3 s0 sid tu; do
@@ -2059,9 +2074,9 @@ while IFS=$'\t' read -r -u 3 s0 sid tu; do
 done 3<"$WORK_DIR/sessions.sorted"
 
 if [[ -n "$STOP_REASON" ]]; then
-  log "stopped cleanly on $STOP_REASON: cursors written, $LEFT session(s) left for the next run; $(summary_line)"
+  log "stopped cleanly on $STOP_REASON: cursors written, $LEFT session(s) left for the next run; `summary_line`"
 else
-  log "done: $(summary_line)"
+  log "done: `summary_line`"
 fi
 (( FAILED_SESSIONS > 0 )) && finish 1
 finish 0

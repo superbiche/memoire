@@ -1280,6 +1280,14 @@ fi
 # =============================================================================
 if run_test T21; then
 echo "== T21 a SIGTERM to the whole process group is a clean stop: exit 0, one log line, cursor at the last durable batch, no temporary file in the queue directory"
+# bash up to 5.2 loses a trapped signal that is pending when it expands $(...), <(...) or >(...), and
+# prints a syntax error of its own (Fibery #3607). The stop trials below hit that window only now and
+# then, so the rule that avoids it is checked on the text: none of the three once the trap is set.
+# (jq and awk are not concerned: the pattern skips $((...)), and no program here has a "<(" or ">(".)
+grep -q '^trap on_signal TERM INT HUP$' "$ADAPTER" || fail "T21: the adapter does not set its signal trap on a line of its own"
+unsafe="$(awk '/^trap on_signal TERM INT HUP$/ { on = 1; next } !on || /^[[:space:]]*#/ { next }
+  { line = $0; gsub(/\$\(\(/, "", line) } line ~ /\$\(|[<>]\(/ { print FNR ": " $0 }' "$ADAPTER")"
+[[ -z "$unsafe" ]] || fail "T21: use backquotes once the signal trap is set (see the comment at the trap): $unsafe"
 DB="$SCRATCH/t21.db"; mkdb "$DB"
 T0=$(( NOW_MS - 3 * 3600 * 1000 ))
 ins_session "$DB" s21 /tmp/t21proj $T0 $T0
@@ -1297,6 +1305,17 @@ new_home t21ref; use_stub
 oc "$DB" --scan >/dev/null 2>&1 || fail "T21: reference run failed"
 T21IDS="$(rec_ids)"
 NREF="$(grep -c . <<<"$T21IDS")"
+# the group stop kills the jq that counts the unmapped rows: no count is not a syntax error of the shell
+new_home t21jq
+mkdir -p "$SCRATCH/t21path"
+printf '#!/usr/bin/env bash\n[[ "$*" == *._state.smcount* ]] && { : >"%s"; kill -TERM 0; }\nexec "%s" "$@"\n' "$SCRATCH/t21.hit" "$(command -v jq)" >"$SCRATCH/t21path/jq"
+chmod +x "$SCRATCH/t21path/jq"
+OCENV+=(PATH="$SCRATCH/t21path:$PATH")
+oc_prep "$DB"
+( exec setsid "${OCC[@]}" --scan --summary >"$SCRATCH/t21.out" 2>"$SCRATCH/t21.err" ); rc=$?
+[[ -e "$SCRATCH/t21.hit" ]] || fail "T21: the adapter no longer counts the unmapped rows with jq: this trial tests nothing"
+[[ "$rc" == "0" && "$(grep -c . "$SCRATCH/t21.err")" == "1" ]] && grep -q 'stopped cleanly on signal' "$SCRATCH/t21.err" \
+  || fail "T21: a group SIGTERM that kills the unmapped-row count must be a clean stop with one log line (rc=$rc): $(cat "$SCRATCH/t21.err")"
 new_home t21
 nvoid=0; ntrial=0; nwithcursor=0
 for delay in 0.4 0.7 1.0 1.3 2.2 3.1; do
