@@ -73,4 +73,11 @@ outside="$(grep -rl --include='*.go' --exclude-dir=node_modules --exclude-dir=tm
 [[ -z "$outside" ]] || fail "PostgreSQL tests outside services/api, which test-pg does not reach: $outside"
 grep -qE '^ +run: make test-pg$' .github/workflows/ci.yml || fail "CI does not run make test-pg"
 
+# 6. `make test` shows this host's capture coverage and never publishes it: the
+# published file belongs to the coverage timer.
+plan="$(env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS make -n test 2>/dev/null)" || fail "make -n test failed"
+grep -qE 'memoire-coverage\.py --print *(;|$)' <<<"$plan" || fail "make test does not show the capture coverage"
+grep -E 'memoire-coverage\.py|coverage-timer\.sh' <<<"$plan" | grep -qE -- '--publish|install|run-once' &&
+  fail "make test publishes this host's capture coverage"
+
 echo "test-lanes-test: OK"

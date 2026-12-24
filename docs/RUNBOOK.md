@@ -1936,16 +1936,33 @@ gets `boundaries` (the native lane already captures the turns) or the full
 `journal`. The validator checks every lane LIVE — timer active, env flag on in
 `~/.memoire/capture-tick.env`, hook present on each event and pointing at an
 executable script, extension byte-equal to its source, the acpx exclusion file
-readable — and publishes `~/.agents/coverage/memoire.json` (schema
+readable — and, with `--publish`, writes `~/.agents/coverage/memoire.json` (schema
 `liaison-coverage/1`: producer project/commit/host, `generated_at`, the sha256
 of the inventory it read, one disposition per route). Liaison's
 `harness.parity` row reads that file and fails closed when it is missing, older
 than seven days, computed against another inventory, or produced by anyone but
 `memoire`. Nothing in it is authored: `wired` is observed or it is a gap.
 
+The file describes one host, so each host generates its own, every hour, from a
+user timer (no credential, no network):
+
 ```sh
-make coverage          # print the table and publish the file
-make coverage-check    # this project's gate: red while any route is a gap
+scripts/coverage-timer.sh install     # hourly, Persistent, RandomizedDelaySec=300
+scripts/coverage-timer.sh run-once    # then: scripts/coverage-timer.sh status
+scripts/coverage-timer.sh stop        # or uninstall
+```
+
+A run without `--publish` writes nothing, `make test` included. When
+`~/.agents` is a git checkout that follows its remote, a changed tracked file
+would stop it, so `--publish` refuses (exit 2, nothing written) a file that git
+tracks or does not ignore: `/coverage/` must be ignored there, and the file must
+not be tracked.
+
+```sh
+make coverage          # print the table and publish the file now
+make coverage-print    # print the table, write nothing (what `make test` runs)
+make coverage-check    # this project's gate: red while any route is a gap, or while
+                       # the published file is missing or stale; writes nothing
 ```
 
 `scripts/memoire-capture-acpx.sh` derives its boundaries-only mode from the

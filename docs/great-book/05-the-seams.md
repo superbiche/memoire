@@ -183,9 +183,11 @@ Memoire's relationship with agent harnesses is also a seam, and it is the one mo
 likely to matter to you, because it determines whether your tools are covered.
 Memoire declares, in a small registry, which capture lane serves each harness it
 knows about, and a validator checks every declared lane against the live machine —
-timer active, hook present and executable, extension byte-equal to its source —
-and publishes a coverage file that Liaison's parity check reads. A route is
-either observed to work or reported as a gap; nothing in that file is authored.
+timer active, hook present and executable, extension byte-equal to its source.
+An hourly timer on each host publishes the result as a coverage file that
+Liaison's parity check reads; the file describes that host only, so it is never
+committed. A route is either observed to work or reported as a gap; nothing in
+that file is authored.
 
 The lanes today:
 

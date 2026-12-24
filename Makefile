@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 
-.PHONY: check githooks test-core test-ops ops-image pg-shadow-up pg-shadow-down pg-copy pg-replay pg-diff dev derive test smoke check-health restart-smoke codex-capture-smoke codex-rollout-capture-test opencode-capture-test acpx-capture-test coverage coverage-check redaction-smoke claude-capture-smoke build ui quadlet-image quadlet-install quadlet-start quadlet-rebuild quadlet-stop quadlet-status quadlet-health fmt fmt-check schema-parity dist dist-sign dist-check
+.PHONY: check githooks test-core test-ops ops-image pg-shadow-up pg-shadow-down pg-copy pg-replay pg-diff dev derive test smoke check-health restart-smoke codex-capture-smoke codex-rollout-capture-test opencode-capture-test acpx-capture-test coverage coverage-print coverage-check redaction-smoke claude-capture-smoke build ui quadlet-image quadlet-install quadlet-start quadlet-rebuild quadlet-stop quadlet-status quadlet-health fmt fmt-check schema-parity dist dist-sign dist-check
 
 GO_TAGS := sqlite_fts5
 # Build-stamp (MISSING #7): /v1/health reports the version the binary was
@@ -81,13 +81,12 @@ githooks:
 	  test "$$(git config core.hooksPath 2>/dev/null)" = ".githooks" || git config core.hooksPath .githooks; \
 	else echo "githooks: .githooks/ not present in this checkout — skipping"; fi
 
-# Publishing the harness-parity coverage file is a fleet-host side effect
-# (liaison reads ~/.agents/coverage/memoire.json); scripts/tests/coverage-test.sh
-# tests the validator everywhere. Hosts without the fleet inventory skip it.
-test-ops:
-	@inv="$${MEMOIRE_HARNESS_INVENTORY:-$$HOME/.agents/harnesses.json}"; \
-	if [ -f "$$inv" ]; then python3 scripts/memoire-coverage.py --print; \
-	else echo "coverage: no harness inventory at $$inv; publication skipped (not a fleet host)"; fi
+# test-ops shows this host's capture coverage and writes nothing: the file that
+# liaison reads (~/.agents/coverage/memoire.json) belongs to the timer of
+# scripts/coverage-timer.sh. scripts/tests/coverage-test.sh tests the validator
+# everywhere.
+test-ops: coverage-print
+	bash scripts/tests/coverage-publish-test.sh
 	bash scripts/tests/live-turn-ingest-test.sh
 	bash scripts/tests/capture-tick-test.sh
 	bash scripts/tests/codex-capture-tick-test.sh
@@ -153,12 +152,20 @@ opencode-capture-test:
 acpx-capture-test:
 	./tests/foreign/acpx-journal-capture.sh
 
-# Harness parity (liaison docs/design/HARNESS-PARITY.md): publish Memoire's
-# OBSERVED capture coverage per fleet harness for liaison's `harness.parity`
-# row (~/.agents/coverage/memoire.json). `coverage-check` is this project's
-# own gate on its branchements: red while any route is a gap.
+# Harness parity (liaison docs/design/HARNESS-PARITY.md): Memoire's OBSERVED
+# capture coverage per fleet harness, for liaison's `harness.parity` row
+# (~/.agents/coverage/memoire.json). The timer of scripts/coverage-timer.sh
+# publishes it every hour; `coverage` does it now. `coverage-check` is this
+# project's own gate on its branchements: red while any route is a gap, or while
+# the published file is absent or stale. It writes nothing.
 coverage:
-	python3 scripts/memoire-coverage.py --print
+	python3 scripts/memoire-coverage.py --print --publish
+
+# A host without the fleet inventory skips the table.
+coverage-print:
+	@inv="$${MEMOIRE_HARNESS_INVENTORY:-$$HOME/.agents/harnesses.json}"; \
+	if [ -f "$$inv" ]; then python3 scripts/memoire-coverage.py --print; \
+	else echo "coverage: no harness inventory at $$inv; table skipped (not a fleet host)"; fi
 
 coverage-check:
 	python3 scripts/memoire-coverage.py --strict

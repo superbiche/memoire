@@ -362,7 +362,7 @@ small aggregate time budget, after which the remaining reads are skipped.
 The remaining scripts are operational: `memoire-snapshot.sh` and `backup.sh`
 (chapter 4), `check-health.sh` (threshold checks over `/v1/health`),
 `memoire-capture-health.sh` (the client's stuck-queue alarm), `memoire-coverage.py`
-(the lane validator), `memoire-resolve-project.sh` and `memoire-project-move.sh`
+(the lane validator) and its timer installer `coverage-timer.sh`, `memoire-resolve-project.sh` and `memoire-project-move.sh`
 (identity), `token-rotate.sh`, `smoke.sh`, `seed.sh`, and the quadlet and
 pg-shadow helpers. The derive sweep scripts remain in the operations image,
 unscheduled.
