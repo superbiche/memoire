@@ -32,6 +32,7 @@ var routes = []route{
 	{http.MethodGet, "/v1/health", func(h handlers.Handler) http.HandlerFunc { return h.Health }},
 	{http.MethodGet, "/metrics", func(h handlers.Handler) http.HandlerFunc { return h.Metrics }},
 	{http.MethodGet, "/v1/readiness", func(h handlers.Handler) http.HandlerFunc { return h.Readiness }},
+	{http.MethodGet, "/v1/liveness", func(h handlers.Handler) http.HandlerFunc { return h.Liveness }},
 	{http.MethodGet, "/v1/stats", func(h handlers.Handler) http.HandlerFunc { return h.Stats }},
 	{http.MethodGet, "/v1/credentials", func(h handlers.Handler) http.HandlerFunc { return h.ListCredentials }},
 	{http.MethodPost, "/v1/credentials/{id}/revoke", func(h handlers.Handler) http.HandlerFunc { return h.RevokeCredential }},
@@ -98,6 +99,7 @@ func New(cfg config.Config, store *db.Store, logger *slog.Logger) http.Handler {
 // content — VMAgent scrapes it in-cluster and cannot carry a bearer.
 func authExempt(path string) bool {
 	return path == "/v1/health" || path == "/v1/readiness" ||
+		path == "/v1/liveness" ||
 		path == "/metrics" ||
 		path == "/ui" || strings.HasPrefix(path, "/ui/")
 }

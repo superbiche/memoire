@@ -8,7 +8,13 @@ read `VERSION` and the project tracker (Fibery). Everything below is standing op
 ```bash
 curl http://127.0.0.1:37778/v1/health
 curl http://127.0.0.1:37778/v1/readiness
+curl http://127.0.0.1:37778/v1/liveness
 ```
+
+`/v1/liveness` answers from process memory only. Point an orchestrator's
+liveness probe at it, never at `/v1/health`, which reads the store and the queue
+directories. An image without the route answers 401 there, so change the probe
+path in the same rollout as the image, and change both back on a rollback.
 
 Operational threshold check:
 

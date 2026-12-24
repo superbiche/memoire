@@ -132,6 +132,16 @@ func (h Handler) Health(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Liveness answers one question for the orchestrator: is this process still
+// serving HTTP. A failed liveness probe restarts the pod, and a restart cannot
+// fix a slow database or a hung volume, so this handler must never read the
+// store, the queue or the filesystem, nor take a lock that such I/O can hold.
+// The receiver is unnamed on purpose: the body cannot reach the store, the
+// config or the caches. Dependency state belongs to Readiness and Health.
+func (Handler) Liveness(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
 // readinessProbeTimeout caps the store round-trip so a hung database turns
 // into a bounded 503, never a probe that outlives the kubelet's own timeout
 // window by minutes.

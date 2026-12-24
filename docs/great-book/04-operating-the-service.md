@@ -320,6 +320,12 @@ new file, returning 200 when both pass and 503 with a per-check body (`store` an
 the failure body never carries error text, only that closed vocabulary; the
 underlying error is in the server log.
 
+`GET /v1/liveness` answers `{"status":"ok"}` from process memory and touches
+nothing else: no store read, no queue directory, no lock that either can hold. It is
+the endpoint for a liveness probe. A failed liveness probe restarts the pod, and a
+restart cannot repair a saturated read pool or a hung volume; probing
+`/v1/health`, which reads both, can turn a slow dependency into a crash loop.
+
 `GET /metrics` serves Prometheus counters and gauges with no authentication and no
 stored content (D224). Among them are a counter of reads by route and by whether the
 request admitted raw records, and a counter of returned items by kind and by age
