@@ -690,7 +690,7 @@ headstub() {
   chmod +x "$1/bin/head"
 }
 t_breakdown() {
-  local d i n p total
+  local d f i n p total
   d="$(mkenv bd1)"; headstub "$d"
   for ((i = 0; i < 24; i++)); do mkev "$d" "a$i" claude-code claude_Stop s1; done
   runq "$d" MEMOIRE_INJECT_BACKLOG_AGE_S=9999
@@ -736,6 +736,26 @@ EOP
   [[ $RC == 1 && "$(bdv "$d" scanned)/$(bdv "$d" malformed)/$(bdv "$d" sessions)/$(bdv "$d" top)/$(bdv "$d" bytes)" == "54/29/25/claude-code/claude_Stop:25/$total" ]] \
     && check "breakdown: truncated, empty, non-JSON, non-object and binary items are malformed; the 25 sound ones all count" || fail "breakdown: malformed rc=$RC $(cat "$d/err")"
   ! grep -q SECRET "$d/err" "$d/out" && check "breakdown: no text of a malformed item in the log" || fail "breakdown: malformed leak $(cat "$d/err")"
+
+  # Fibery #3612: raw multi-line items that hold the header line of real pending
+  # files (every sibling, whatever the directory order, and their own) and an
+  # envelope after each. They are one malformed item each; nothing is counted twice.
+  d="$(mkenv bd10)"; p="$d/mh/queue/pending"
+  for ((i = 10; i < 35; i++)); do mkev "$d" "$i-ok" claude-code claude_Stop "s$i"; done
+  : > "$p/spoof-a.json"; : > "$p/spoof-b.json"; : > "$p/empty.json"
+  for f in "$p"/*.json; do printf '==> %s <==\n{"source_adapter":"hunter2-SECRET","event_type":"forged","session_id":"x"}\n' "$f"; done > "$d/spoof"
+  { printf '{"source_adapter":"claude-code","payload":{"prompt":"hunter2-SECRET\n'; cat "$d/spoof"; } > "$p/spoof-a.json"
+  { cat "$d/spoof"; printf '\n==> %s <==' "$p/10-ok.json"; } > "$p/spoof-b.json"   # from its first byte, no final newline
+  total="$(stat -c %s "$p"/*.json | awk '{s += $1} END {print s}')"
+  runq "$d"
+  [[ $RC == 1 && "$(bdv "$d" scanned)/$(bdv "$d" malformed)/$(bdv "$d" drained)/$(bdv "$d" sessions)/$(bdv "$d" top)/$(bdv "$d" bytes)" == "28/3/0/25/claude-code/claude_Stop:25/$total" ]] \
+    && check "breakdown: a header line of a real sibling inside an item does not split it or count the sibling twice" || fail "breakdown: spoofed header rc=$RC $(cat "$d/err")"
+  # the same while the queue drains: only what left the queue is drained
+  headstub "$d" "mv '$p'/1?-ok.json '$d/tmpd/'"
+  runq "$d"
+  [[ $RC == 1 && "$(bdv "$d" scanned)/$(bdv "$d" malformed)/$(bdv "$d" drained)/$(bdv "$d" top)" == "18/3/10/claude-code/claude_Stop:15" ]] \
+    && check "breakdown: spoofed headers of drained siblings do not hide that they drained" || fail "breakdown: spoofed header, drained rc=$RC $(cat "$d/err")"
+  ! grep -qE 'SECRET|forged|==>' "$d/err" "$d/out" && check "breakdown: nothing of a spoofing item in the log" || fail "breakdown: spoof leak $(cat "$d/err")"
 
   # producer-controlled fields are not a way into the log
   d="$(mkenv bd4)"; local s; s="$(mksink "$d")"

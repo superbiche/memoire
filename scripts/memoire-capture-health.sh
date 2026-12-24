@@ -273,8 +273,12 @@ backlog_breakdown() {
   # one that does not end with a newline, and goes on when a file is gone: a
   # truncated envelope never runs into the next one. awk reads the sizes, up to
   # an empty line, then puts each envelope on one line, "<size> <envelope>": a
-  # line break inside JSON is only layout. In jq, \z and not $, which also
-  # accepts a value that ends with a newline.
+  # line break inside JSON is only layout. An envelope can hold such a header line
+  # itself, with the path of a sibling, so a line is a header only when the bytes
+  # of the current envelope are behind it (a pending file never changes), and a
+  # path is taken once: scanned never exceeds the files listed, drained is never
+  # negative. In jq, \z and not $, which also accepts a value that ends with a
+  # newline.
   # shellcheck disable=SC2016 # an awk and a jq program
   out="$({ printf '%s\n' "$sizes"
            (( ${#files[@]} == 0 )) || head -v -c "$BD_BYTES" -- "${files[@]}"
@@ -282,8 +286,12 @@ backlog_breakdown() {
          } 2>/dev/null | LC_ALL=C awk '
     BEGIN { listing = 1; ORS = " " }
     listing { if ($0 == "") listing = 0; else { i = index($0, " "); size[substr($0, i + 1)] = substr($0, 1, i - 1) } next }
-    /^==> .* <==$/ && (substr($0, 5, length($0) - 8) in size) { if (n++) printf "\n"; print size[substr($0, 5, length($0) - 8)]; next }
-    { print }
+    left <= 0 && /^==> .* <==$/ && (substr($0, 5, length($0) - 8) in size) {
+      path = substr($0, 5, length($0) - 8); left = size[path] + 0
+      if (n++) printf "\n"
+      print size[path]; delete size[path]; next
+    }
+    { left -= length($0) + 1; print }
     END { if (n) printf "\n" }' | timeout -k 1 "$BD_TIMEOUT_S" jq -Rnr --argjson listed "${#files[@]}" --argjson drained "$drained" '
     def ident: if . == null or . == "" then "missing"
       elif type == "string" and test("\\A[A-Za-z0-9._-]{1,64}\\z") then . else "invalid" end;
