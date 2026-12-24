@@ -255,6 +255,21 @@ ln -sf "$SCRATCH/bin/sqlite3-shim" "$SCRATCH/shimpath/sqlite3"
 use_shim() { SQLITE_BIN=sqlite3; SHIM_LOG="$REC/sqlite.log"; : >"$SHIM_LOG"; OCENV+=(PATH="$SCRATCH/shimpath:$PATH" SHIM_LOG="$SHIM_LOG" SHIM_COUNT="$REC/shim.count"); }
 shim_max_ms() { awk '{d=$2-$1; if (d>m) m=d} END {print m+0}' "$SHIM_LOG"; }
 
+# --- a signal at a known point of a run ----------------------------------------
+# A test signals a run once the run has WRITTEN something that proves where it is, never after a fixed
+# time: how long a run takes to get there depends on the load of the host, and before its signal trap is
+# set a SIGTERM is the default death (exit 143, no log line).
+run_until() { # <test> <pid> <stderr file> <what> <command...>: until the command succeeds or the run ends; 60 s at most
+  local t="$1" pid="$2" err="$3" what="$4" end=$((SECONDS + 60)); shift 4
+  until "$@" || ! kill -0 "$pid" 2>/dev/null; do
+    if (( SECONDS >= end )); then
+      kill -KILL -- "-$pid" "$pid" 2>/dev/null   # its process group, when it has one, and itself
+      fail "$t: the adapter did not reach $what in 60 s: $(tail -2 "$err")"
+    fi
+    sleep 0.02
+  done
+}
+
 # --- fixture builders ---------------------------------------------------------
 CENSUS_DB="$SCRATCH/census-schema.db"
 sed "s|__TOOL_OUT__|$TOOLDIR|g" "$FIXTURE_SQL" | sqlite3 "$CENSUS_DB" || fail "fixture SQL does not load"
@@ -464,13 +479,16 @@ n2="$(rec_count)"; (( n2 > n1 )) || fail "T2: second time-bounded run made no pr
 # (c) SIGTERM: a clean stop at the next batch boundary, cursor kept, exit 0
 new_home t2term; use_stub
 OCENV+=(STUB_SLEEP=1 MEMOIRE_OPENCODE_ROW_CHUNK=50)
+t2_batch_durable() { jq -e '.p.mu > 0' "$CURS/sA.json" >/dev/null 2>&1; }   # a position in the stream, not the session-level write
 oc_prep "$DB"; "${OCC[@]}" --full >/dev/null 2>"$SCRATCH/t2.err" &
 apid=$!
-sleep 3.5; kill -TERM "$apid" 2>/dev/null
+run_until T2 "$apid" "$SCRATCH/t2.err" "its first durable batch" t2_batch_durable
+kill -TERM "$apid" 2>/dev/null || fail "T2: the run ended before the signal: $(tail -2 "$SCRATCH/t2.err")"
 wait "$apid"; rc=$?
 [[ "$rc" == "0" ]] || fail "T2: SIGTERM stop exited $rc (want a clean 0): $(tail -2 "$SCRATCH/t2.err")"
 grep -q 'stopped cleanly on signal' "$SCRATCH/t2.err" || fail "T2: no clean-stop log after SIGTERM"
-[[ -s "$CURS/sA.json" ]] || fail "T2: no cursor after SIGTERM"
+t2_batch_durable || fail "T2: no cursor after SIGTERM"
+(( $(rec_count) < NFULL )) || fail "T2: the run queued everything: the SIGTERM did not stop it"
 pass T2 "cap: $runs runs, no id twice; time bound and SIGTERM stop cleanly with progress"
 fi
 
@@ -1284,9 +1302,8 @@ pass T20 "fallback slot advanced alone; primary re-read from its own position; p
 fi
 
 # =============================================================================
-# T21 stops a run that has set its signal trap, never one that is still starting: before the trap a
-# SIGTERM is the default death (exit 143, no log line), and how long the start takes depends on the
-# load of the host. The first file written after the trap is the output of the adapter's first query.
+# T21 stops a run that has set its signal trap, never one that is still starting (see run_until).
+# The first file written after the trap is the output of the adapter's first query.
 t21_ready() { compgen -G "$MH/tmp/opencode-capture/run.*/probe.out" >/dev/null; }
 t21_start() { # the adapter in its own process group: sets gpid; returns once its trap is set, or it ended
   if compgen -G "$MH/tmp/opencode-capture/run.*" >/dev/null; then fail "T21: an earlier run left its work directory: the next one cannot be seen starting"; fi
@@ -1295,16 +1312,7 @@ t21_start() { # the adapter in its own process group: sets gpid; returns once it
   gpid=$!
   t21_until "its signal trap" t21_ready
 }
-t21_until() { # <what> <command...>: until the command succeeds or the run ends; 60 s at most
-  local what="$1" end=$((SECONDS + 60)); shift
-  until "$@" || ! kill -0 "$gpid" 2>/dev/null; do
-    if (( SECONDS >= end )); then
-      kill -KILL -- "-$gpid" 2>/dev/null
-      fail "T21: the adapter did not reach $what in 60 s: $(tail -2 "$SCRATCH/t21.err")"
-    fi
-    sleep 0.02
-  done
-}
+t21_until() { run_until T21 "$gpid" "$SCRATCH/t21.err" "$@"; }   # <what> <command...>
 t21_stop() { # <when>: SIGTERM to the group, then every check of a clean stop; 1 when the run had ended before
   local rc cmu missing
   if ! kill -TERM -- "-$gpid" 2>/dev/null; then
@@ -1716,9 +1724,10 @@ for i in $(seq 1 40); do
 done
 OCENV+=(STUB_SLEEP=1.5 MEMOIRE_OPENCODE_ROW_CHUNK=10)
 oc_prep "$DB"
-( exec setsid "${OCC[@]}" --scan >/dev/null 2>&1 ) &
+( exec setsid "${OCC[@]}" --scan >/dev/null 2>"$SCRATCH/t30.err" ) &
 gpid=$!
-sleep 1.8
+# in its second queue write (1.5 s), the first with conversation text: the stub counts its calls
+run_until T30 "$gpid" "$SCRATCH/t30.err" "its second queue write" grep -qsx '[2-9]' "$REC/ncalls"
 WD="$(ls -d "$MH"/tmp/opencode-capture/run.* 2>/dev/null | head -1)"
 [[ -n "$WD" && -d "$WD" ]] || { kill -9 -- "-$gpid" 2>/dev/null; fail "T30: no work directory under the Memoire home during a run"; }
 [[ "$(stat -c %a "$WD")" == "700" && "$(stat -c %a "$MH/tmp")" == "700" && "$(stat -c %a "$MH/tmp/opencode-capture")" == "700" ]] || fail "T30: the work directories must be mode 0700"
@@ -1732,11 +1741,12 @@ oc "$DB" --scan >/dev/null 2>&1 || fail "T30: the run after the kill failed"
 [[ "$(ls -d "$MH"/tmp/opencode-capture/run.* 2>/dev/null | wc -l)" == "0" ]] || fail "T30: the next run must clear the directory a killed run left"
 # an old directory of a LIVE run (its lock is held) is kept
 mkdir -p "$MH/tmp/opencode-capture/run.LIVE1"; : >"$MH/tmp/opencode-capture/run.LIVE1/lock"; touch -d '3 days ago' "$MH/tmp/opencode-capture/run.LIVE1"
-( exec 8>"$MH/tmp/opencode-capture/run.LIVE1/lock"; flock -n 8 && sleep 3 ) &
-holder=$!; sleep 0.4
+( exec 8>"$MH/tmp/opencode-capture/run.LIVE1/lock"; flock -n 8 && : >"$SCRATCH/t30.held" && exec sleep 60 ) &
+holder=$!
+run_until T30 "$holder" /dev/null "the lock of a live run" test -e "$SCRATCH/t30.held"
 oc "$DB" --scan >/dev/null 2>&1
 [[ -d "$MH/tmp/opencode-capture/run.LIVE1" ]] || fail "T30: the directory of a live run (lock held) must be kept"
-wait "$holder" 2>/dev/null
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 oc "$DB" --scan >/dev/null 2>&1
 [[ ! -d "$MH/tmp/opencode-capture/run.LIVE1" ]] || fail "T30: once its lock is free the directory must go"
 pass T30 "0700/0600 under the Memoire home, TMPDIR untouched; kill -9 leftover cleared by the next run through the lock"
