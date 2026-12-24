@@ -1278,6 +1278,47 @@ pass T20 "fallback slot advanced alone; primary re-read from its own position; p
 fi
 
 # =============================================================================
+# T21 stops a run that has set its signal trap, never one that is still starting: before the trap a
+# SIGTERM is the default death (exit 143, no log line), and how long the start takes depends on the
+# load of the host. The first file written after the trap is the output of the adapter's first query.
+t21_ready() { compgen -G "$MH/tmp/opencode-capture/run.*/probe.out" >/dev/null; }
+t21_start() { # the adapter in its own process group: sets gpid; returns once its trap is set, or it ended
+  if compgen -G "$MH/tmp/opencode-capture/run.*" >/dev/null; then fail "T21: an earlier run left its work directory: the next one cannot be seen starting"; fi
+  oc_prep "$DB"
+  ( exec setsid "${OCC[@]}" --scan --summary >"$SCRATCH/t21.out" 2>"$SCRATCH/t21.err" ) &
+  gpid=$!
+  t21_until "its signal trap" t21_ready
+}
+t21_until() { # <what> <command...>: until the command succeeds or the run ends; 60 s at most
+  local what="$1" end=$((SECONDS + 60)); shift
+  until "$@" || ! kill -0 "$gpid" 2>/dev/null; do
+    if (( SECONDS >= end )); then
+      kill -KILL -- "-$gpid" 2>/dev/null
+      fail "T21: the adapter did not reach $what in 60 s: $(tail -2 "$SCRATCH/t21.err")"
+    fi
+    sleep 0.02
+  done
+}
+t21_stop() { # <when>: SIGTERM to the group, then every check of a clean stop; 1 when the run had ended before
+  local rc cmu missing
+  if ! kill -TERM -- "-$gpid" 2>/dev/null; then
+    wait "$gpid"; rc=$?
+    [[ "$rc" == "0" ]] || fail "T21: the run ended on its own with exit $rc: $(tail -2 "$SCRATCH/t21.err")"
+    return 1
+  fi
+  wait "$gpid"; rc=$?
+  [[ "$rc" == "0" ]] || fail "T21: a group SIGTERM $1 must end with exit 0 (rc=$rc): $(tail -2 "$SCRATCH/t21.err")"
+  [[ "$(grep -c . "$SCRATCH/t21.err")" == "1" ]] || fail "T21: a group SIGTERM must leave exactly one log line, got: $(cat "$SCRATCH/t21.err")"
+  grep -q 'stopped cleanly on signal' "$SCRATCH/t21.err" || fail "T21: the log line must say it stopped cleanly on the signal: $(cat "$SCRATCH/t21.err")"
+  [[ "$(find "$QDIR" -maxdepth 1 -type f ! -name '*.json' | wc -l)" == "0" ]] || fail "T21: temporary file(s) left in the queue directory after a group SIGTERM: $(find "$QDIR" -maxdepth 1 -type f ! -name '*.json' | head -3 | tr '\n' ' ')"
+  # (an early stop may come before the first cursor exists: nothing to check then)
+  if [[ -s "$CURS/s21.json" ]]; then
+    # the cursor is never ahead of what is durable: every part before it is queued
+    cmu="$(jq -r '.p.mu' "$CURS/s21.json")"
+    missing="$(comm -13 <(qids) <(sqlite3 "$DB" "SELECT 'opencode:part:' || id || ':u' || substr('0000000000000000' || time_updated, -16, 16) FROM part WHERE time_updated < $cmu AND id LIKE 'p21-%';" | LC_ALL=C sort -u) | wc -l)"
+    [[ "$missing" == "0" ]] || fail "T21: the cursor is ahead of the durable events ($missing part(s) before it are not queued) after a stop $1"
+  fi
+}
 if run_test T21; then
 echo "== T21 a SIGTERM to the whole process group is a clean stop: exit 0, one log line, cursor at the last durable batch, no temporary file in the queue directory"
 # bash up to 5.2 loses a trapped signal that is pending when it expands $(...), <(...) or >(...), and
@@ -1287,6 +1328,8 @@ echo "== T21 a SIGTERM to the whole process group is a clean stop: exit 0, one l
 grep -q '^trap on_signal TERM INT HUP$' "$ADAPTER" || fail "T21: the adapter does not set its signal trap on a line of its own"
 unsafe="$(awk '/^trap on_signal TERM INT HUP$/ { on = 1; next } !on || /^[[:space:]]*#/ { next }
   { line = $0; gsub(/\$\(\(/, "", line) } line ~ /\$\(|[<>]\(/ { print FNR ": " $0 }' "$ADAPTER")"
+grep -n 'probe\.out' "$ADAPTER" | awk -F: -v trap="$(grep -n '^trap on_signal TERM INT HUP$' "$ADAPTER" | cut -d: -f1)" '$1 < trap { early = 1 } END { exit NR == 0 || early }' \
+  || fail "T21: probe.out is no longer a file that the adapter writes only after its signal trap: t21_ready needs another marker"
 [[ -z "$unsafe" ]] || fail "T21: use backquotes once the signal trap is set (see the comment at the trap): $unsafe"
 DB="$SCRATCH/t21.db"; mkdb "$DB"
 T0=$(( NOW_MS - 3 * 3600 * 1000 ))
@@ -1316,30 +1359,22 @@ oc_prep "$DB"
 [[ -e "$SCRATCH/t21.hit" ]] || fail "T21: the adapter no longer counts the unmapped rows with jq: this trial tests nothing"
 [[ "$rc" == "0" && "$(grep -c . "$SCRATCH/t21.err")" == "1" ]] && grep -q 'stopped cleanly on signal' "$SCRATCH/t21.err" \
   || fail "T21: a group SIGTERM that kills the unmapped-row count must be a clean stop with one log line (rc=$rc): $(cat "$SCRATCH/t21.err")"
+# a stop once the first cursor is written, in small batches: a cursor to check, and most of the run still to do
+new_home t21cur
+OCENV+=(MEMOIRE_OPENCODE_ROW_CHUNK=50)
+t21_start
+t21_until "its first cursor" test -s "$CURS/s21.json"
+t21_stop "after the first cursor" || fail "T21: the run ended before the signal that follows its first cursor (increase the session)"
+[[ -s "$CURS/s21.json" ]] || fail "T21: the stop after the first cursor left no cursor"
+# stops at fixed times after the trap is set
 new_home t21
-nvoid=0; ntrial=0; nwithcursor=0
-for delay in 0.4 0.7 1.0 1.3 2.2 3.1; do
-  oc_prep "$DB"
-  ( exec setsid "${OCC[@]}" --scan --summary >"$SCRATCH/t21.out" 2>"$SCRATCH/t21.err" ) &
-  gpid=$!
+nvoid=0; ntrial=0
+for delay in 0 0.3 0.6 0.9 1.8 2.7; do
+  t21_start
   sleep "$delay"
   ntrial=$((ntrial + 1))
-  if ! kill -TERM -- "-$gpid" 2>/dev/null; then wait "$gpid"; nvoid=$((nvoid + 1)); continue; fi   # it ended before the signal
-  wait "$gpid"; rc=$?
-  [[ "$rc" == "0" ]] || fail "T21: a group SIGTERM at $delay s must end with exit 0 (rc=$rc): $(tail -2 "$SCRATCH/t21.err")"
-  [[ "$(grep -c . "$SCRATCH/t21.err")" == "1" ]] || fail "T21: a group SIGTERM must leave exactly one log line, got: $(cat "$SCRATCH/t21.err")"
-  grep -q 'stopped cleanly on signal' "$SCRATCH/t21.err" || fail "T21: the log line must say it stopped cleanly on the signal: $(cat "$SCRATCH/t21.err")"
-  [[ "$(find "$QDIR" -maxdepth 1 -type f ! -name '*.json' | wc -l)" == "0" ]] || fail "T21: temporary file(s) left in the queue directory after a group SIGTERM: $(find "$QDIR" -maxdepth 1 -type f ! -name '*.json' | head -3 | tr '\n' ' ')"
-  # (an early stop may come before the first cursor exists: nothing to check then)
-  if [[ -s "$CURS/s21.json" ]]; then
-    # the cursor is never ahead of what is durable: every part before it is queued
-    cmu="$(jq -r '.p.mu' "$CURS/s21.json")"
-    missing="$(comm -13 <(qids) <(sqlite3 "$DB" "SELECT 'opencode:part:' || id || ':u' || substr('0000000000000000' || time_updated, -16, 16) FROM part WHERE time_updated < $cmu AND id LIKE 'p21-%';" | LC_ALL=C sort -u) | wc -l)"
-    [[ "$missing" == "0" ]] || fail "T21: the cursor is ahead of the durable events ($missing part(s) before it are not queued) after a stop at $delay s"
-    nwithcursor=$((nwithcursor + 1))
-  fi
+  t21_stop "$delay s after the trap is set" || nvoid=$((nvoid + 1))   # it ended before the signal
 done
-(( nwithcursor >= 1 )) || fail "T21: no trial left a cursor to check"
 (( ntrial - nvoid >= 1 )) || fail "T21: every trial finished before the signal (increase the session)"
 # the heal: one more run completes the set, no id twice with two contents
 oc "$DB" --scan >/dev/null 2>"$SCRATCH/t21.err" || fail "T21: the rerun after the stops failed: $(tail -2 "$SCRATCH/t21.err")"
@@ -1347,7 +1382,7 @@ oc "$DB" --scan >/dev/null 2>"$SCRATCH/t21.err" || fail "T21: the rerun after th
 dupe="$(qfiles | xargs -r jq -c '[.source_event_id, (.payload | tojson), .text]' | sort -u | jq -r '.[0]' | sort | uniq -d | head -3)"
 [[ -z "$dupe" ]] || fail "T21: an id carries two contents after group stops: $dupe"
 [[ "$(find "$QDIR" -maxdepth 1 -type f ! -name '*.json' | wc -l)" == "0" ]] || fail "T21: temporary file(s) left after the rerun"
-pass T21 "$((ntrial - nvoid)) group stop(s): exit 0, one log line, no temp file, cursor not ahead; rerun complete ($NREF ids)"
+pass T21 "$((ntrial - nvoid + 1)) group stop(s): exit 0, one log line, no temp file, cursor not ahead; rerun complete ($NREF ids)"
 fi
 
 # =============================================================================
