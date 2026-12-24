@@ -147,6 +147,32 @@ func TestOwnReadsNeedTheOptIn(t *testing.T) {
 	}
 }
 
+// Every topical read takes the projects to leave out (Fibery #3055).
+func TestTopicalReadsLeaveProjectsOut(t *testing.T) {
+	handler, store := testServer(t, "tok")
+	for i, project := range []string{"tools", "acme-api", "acme"} {
+		if _, err := store.Ingest(t.Context(), db.EventInput{
+			Project: project, SessionID: "s", SourceAdapter: "test", EventType: "note", Text: "quokka",
+			SourceEventID: fmt.Sprintf("out-%d", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const query, body = "exclude_project=acme&exclude_project=acme-*", `"exclude_projects":["acme","acme-*"]`
+	for _, rd := range []struct{ method, target, body string }{
+		{http.MethodGet, "/v1/search?q=quokka&" + query, ""},
+		{http.MethodPost, "/v1/search", `{"q":"quokka",` + body + `}`},
+		{http.MethodPost, "/v1/context", `{"q":"quokka",` + body + `}`},
+		{http.MethodGet, "/v1/timeline?" + query, ""},
+	} {
+		assertBodyContains(t, handler, rd.method, rd.target, "tok", rd.body, http.StatusOK, "tools")
+		assertBodyNotContains(t, handler, rd.method, rd.target, "tok", rd.body, http.StatusOK, "acme")
+		// An entry that names nothing would leave out everything.
+		target, body := strings.ReplaceAll(rd.target, "acme-*", "*"), strings.ReplaceAll(rd.body, "acme-*", "*")
+		assertStatus(t, handler, rd.method, target, "tok", body, http.StatusBadRequest)
+	}
+}
+
 func TestDerivedKindFilterWithoutOptInIsRejected(t *testing.T) {
 	handler, store := testServer(t, "tok")
 	seedL0010(t, store)

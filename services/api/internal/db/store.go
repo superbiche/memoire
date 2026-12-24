@@ -457,6 +457,10 @@ type ObservationFilter struct {
 	// include_memoire_reads; store-internal callers and by-id reads never do.
 	// See ownReadExclusion.
 	ExcludeOwnReads bool `json:"exclude_own_reads,omitempty"`
+	// ExcludeProjects leaves out the hits of these projects (Fibery #3055):
+	// exact keys, or every key that starts with an entry's text before its
+	// final `*`. Case does not count. See projectExclusion.
+	ExcludeProjects []string `json:"exclude_projects,omitempty"`
 }
 
 type ObservationReviewLogFilter struct {
@@ -3928,7 +3932,8 @@ const (
 )
 
 func (s *Store) searchFTS(ctx context.Context, match string, filter ObservationFilter, limit int) ([]SearchHit, error) {
-	base, gate, filterArgs := observationWhereSplit(filter, "o")
+	base, filterArgs := observationWhereSplit(filter, "o")
+	gate, gateArgs := observationGate(filter, "o")
 	if s.engine == EnginePostgres && s.hasPGSearch && gate != "" {
 		// The feed actor-gate is fail-closed and rides every shape (D257:
 		// the predicate stays exclusion-shaped until a deliberate ruling
@@ -3954,6 +3959,7 @@ func (s *Store) searchFTS(ctx context.Context, match string, filter ObservationF
 	where := base
 	if gate != "" {
 		where = base + " AND " + gate
+		filterArgs = append(filterArgs, gateArgs...)
 	}
 	var query string
 	var args []any
@@ -4177,11 +4183,13 @@ func (s *Store) searchBM25TwoStage(ctx context.Context, match, base string, filt
 // row; -1 when the sentinel was cut by the LIMIT — which only happens
 // when k real rows survived, i.e. the occupancy is not needed).
 func (s *Store) bm25TwoStageRead(ctx context.Context, match, base string, filterArgs []any, filter ObservationFilter, m, k int) ([]SearchHit, int, error) {
-	gate := observationGate(filter, "r")
-	args := make([]any, 0, len(filterArgs)+3)
+	gate, gateArgs := observationGate(filter, "r")
+	args := make([]any, 0, len(filterArgs)+len(gateArgs)+3)
 	args = append(args, ftsToMatchText(match))
 	args = append(args, filterArgs...)
-	args = append(args, m, k)
+	args = append(args, m)
+	args = append(args, gateArgs...)
+	args = append(args, k)
 	rows, err := s.rdb.QueryContext(ctx, bm25TwoStageQuerySQL(base, gate), args...)
 	if err != nil {
 		return nil, 0, err
@@ -4235,11 +4243,13 @@ func (s *Store) bm25TwoStageRead(ctx context.Context, match, base string, filter
 // anti-join). Exact; the fallback of searchBM25TwoStage past the window
 // cap.
 func (s *Store) bm25GateedRead(ctx context.Context, match, base string, filterArgs []any, filter ObservationFilter, limit int) ([]SearchHit, error) {
-	args := make([]any, 0, len(filterArgs)+2)
+	gate, gateArgs := observationGate(filter, "o")
+	args := make([]any, 0, len(filterArgs)+len(gateArgs)+2)
 	args = append(args, ftsToMatchText(match))
 	args = append(args, filterArgs...)
+	args = append(args, gateArgs...)
 	args = append(args, limit)
-	rows, err := s.rdb.QueryContext(ctx, bm25SearchHeadPG+base+" AND "+observationGate(filter, "o")+bm25SearchTailPG, args...)
+	rows, err := s.rdb.QueryContext(ctx, bm25SearchHeadPG+base+" AND "+gate+bm25SearchTailPG, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -4644,13 +4654,13 @@ func getObservationForReview(ctx context.Context, tx dbtx, id int64) (Observatio
 }
 
 // observationWhereSplit is observationWhere's clause builder split around
-// the gate: it returns the pushable base (every clause except the gate) and
-// the gate itself (observationGate, "" when nothing gates the read). observationWhere is their
+// the gate (observationGate): it returns the pushable base, every clause
+// except the gate. observationWhere is their
 // byte-identical join — the gate is appended last in the builder's
 // clause order — so no other caller's SQL text changes. The PG bm25
 // search uses the split form to keep the gate OUT of the inner read
 // (a20 = A, round-3 F4).
-func observationWhereSplit(filter ObservationFilter, alias string) (string, string, []any) {
+func observationWhereSplit(filter ObservationFilter, alias string) (string, []any) {
 	var clauses []string
 	var args []any
 	if filter.Project != "" {
@@ -4727,14 +4737,15 @@ func observationWhereSplit(filter ObservationFilter, alias string) (string, stri
 	if !filter.IncludeNoise {
 		clauses = append(clauses, alias+`.noise_candidate = 0`)
 	}
-	return strings.Join(clauses, " AND "), observationGate(filter, alias), args
+	return strings.Join(clauses, " AND "), args
 }
 
 // observationGate is the part of a read's predicate that no index can answer,
 // joined, or "" when nothing gates the read. alias names a row source that
-// carries id, source_adapter, event_type and text.
-func observationGate(filter ObservationFilter, alias string) string {
+// carries id, project, source_adapter, event_type and text.
+func observationGate(filter ObservationFilter, alias string) (string, []any) {
 	var gates []string
+	var args []any
 	// Feed actor-gate (triage lane v1, R-D). Exclusion-shaped and
 	// fail-closed: a row is feed-INELIGIBLE iff its accept transition was
 	// rendered by an `agent:*` actor. Rules-born accepted rows carry NO
@@ -4752,16 +4763,42 @@ func observationGate(filter ObservationFilter, alias string) string {
 	if filter.ExcludeOwnReads {
 		gates = append(gates, ownReadExclusion(alias))
 	}
-	return strings.Join(gates, " AND ")
+	if len(filter.ExcludeProjects) > 0 {
+		clause, clauseArgs := projectExclusion(filter.ExcludeProjects, alias)
+		gates = append(gates, clause)
+		args = append(args, clauseArgs...)
+	}
+	return strings.Join(gates, " AND "), args
+}
+
+// projectExclusion leaves out the listed projects. An entry that ends with `*`
+// stands for every key that starts with the text before it.
+func projectExclusion(entries []string, alias string) (string, []any) {
+	var clauses []string
+	var keys, args []any
+	for _, entry := range entries {
+		entry = strings.ToLower(entry)
+		if prefix, ok := strings.CutSuffix(entry, "*"); ok {
+			clauses = append(clauses, `substr(lower(`+alias+`.project), 1, ?) <> ?`)
+			args = append(args, utf8.RuneCountInString(prefix), prefix)
+			continue
+		}
+		keys = append(keys, entry)
+	}
+	if len(keys) > 0 {
+		clauses = append(clauses, `lower(`+alias+`.project) NOT IN (`+placeholders(len(keys))+`)`)
+		args = append(args, keys...)
+	}
+	return strings.Join(clauses, " AND "), args
 }
 
 // observationWhere is observationWhereSplit combined: base + the gate,
 // byte-identical to the pre-split clause join (the gate is the builder's
 // last clause), so every caller of this function sees unchanged SQL.
 func observationWhere(filter ObservationFilter, alias string) (string, []any) {
-	base, gate, args := observationWhereSplit(filter, alias)
-	if gate != "" {
-		return base + " AND " + gate, args
+	base, args := observationWhereSplit(filter, alias)
+	if gate, gateArgs := observationGate(filter, alias); gate != "" {
+		return base + " AND " + gate, append(args, gateArgs...)
 	}
 	return base, args
 }

@@ -156,6 +156,37 @@ hit-line format above is unchanged; the sibling continuation line it could
 carry for co-derived hits no longer appears, because raw hits carry no
 derivation run.
 
+**A read that names no project stays among the session's own** (Fibery #3055).
+`memoire_search`, `memoire_timeline` and `memoire_context` leave out the captures of
+client projects when the calling session is not of that client, and end with a line
+that says how many of the first hits were left out and how to read them. Nothing
+becomes unreadable: `all_projects=true` serves every project, `project=<key>` serves
+that project whoever owns it, and an id always serves its row.
+
+`services/mcp/groups.go` works the client groups out at each such call from the
+project registry (`LIAISON_PROJECTS_REGISTRY`, default `~/.agents/projects.json`),
+so no client is named in this repository or in the server's configuration:
+
+- An entry belongs to a client when its `client` field names one, or when its
+  `tracker` is not the operator's own (Liaison's rule for client repositories). The
+  client is the directory under a development root (`MEMOIRE_KEY_PREFIXES`, default
+  `~/dev`) that holds the entry; every entry of that directory is of the same client.
+  An entry outside such a directory is a group of its own.
+- The keys of a group are its entries' keys, directory names and `.memoire` projects,
+  the ids and aliases of the path registry that lie in its directory, and every key
+  made of the client's name and a suffix. A key that a project of no client carries
+  too stays readable.
+- The session's own group comes from its directory, resolved like its captures are
+  (`memoire-resolve-project.sh`), so a worktree or a clone counts as its repository.
+- Without a registry there is no group and nothing is left out.
+
+The API side is a plain filter: `exclude_project` (repeatable query parameter) or
+`exclude_projects` (body field) on `/v1/search`, `/v1/context` and `/v1/timeline`,
+each entry a key or a key prefix followed by `*`, case ignored. A direct HTTP client
+gets what it asks for: the rule lives in the MCP server, where the session is known.
+A key left from before the current identity rules, which nothing links to a client,
+is not left out.
+
 **Memoire's own reads are left out by default** (Fibery #3097). A search echoes the
 text it found, so its capture matches the next search as well as the evidence does.
 `/v1/search`, `/v1/context` and `/v1/timeline` leave these captures out;

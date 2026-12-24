@@ -122,6 +122,8 @@ type observationSibling struct {
 
 type hitsResponse struct {
 	Hits []searchHit `json:"hits"`
+	// Context is the prompt-ready block, /v1/context only.
+	Context string `json:"context,omitempty"`
 	// IdentityAlerts are liaison:D239 identity-conflict lines the server attaches to
 	// project-filtered reads; tools surface them ahead of their results.
 	IdentityAlerts []string `json:"identity_alerts,omitempty"`

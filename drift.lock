@@ -53,7 +53,7 @@ sig = "63709ba0ad8ee340"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "services/mcp/tools.go"
-sig = "57e88d7262371e43"
+sig = "3ecb660f5d4a64d2"
 
 [[bindings]]
 doc = "docs/RUNBOOK.md"

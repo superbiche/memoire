@@ -301,6 +301,12 @@ The captures of Memoire's own reads are left out of these three tools: a search
 repeats what it found, and its capture would match the next search as well as the
 evidence does. `include_memoire_reads` serves them too.
 
+A read that names no project also leaves out the projects of clients the calling
+session does not work for, and its last line says how many hits that removed.
+`all_projects` reads across every client, and naming a `project` reads that one,
+whoever owns it. The clients come from the project registry when the call is made;
+without a registry, nothing is left out.
+
 Search and timeline return one compact line per hit:
 
 ```

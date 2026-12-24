@@ -787,7 +787,8 @@ func TestBM25DefaultReadIsTopK(t *testing.T) {
 
 	assertTopK := func(filter ObservationFilter, what string) {
 		t.Helper()
-		base, gate, args := observationWhereSplit(filter, "o")
+		base, args := observationWhereSplit(filter, "o")
+		gate, gateArgs := observationGate(filter, "r")
 		if gate == "" {
 			t.Fatalf("%s: the default raw read must carry the actor-gate (D257 fail-closed)", what)
 		}
@@ -796,9 +797,11 @@ func TestBM25DefaultReadIsTopK(t *testing.T) {
 			t.Fatalf("open raw: %v", err)
 		}
 		defer raw.Close()
-		query := `EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ` + bm25TwoStageQuerySQL(base, observationGate(filter, "r"))
+		query := `EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) ` + bm25TwoStageQuerySQL(base, gate)
 		args = append([]any{ftsToMatchText("hindsight body")}, args...)
-		args = append(args, 100, 20) // the production window M = max(4k, 100), k = 20
+		args = append(args, 100) // the production window M = max(4k, 100)
+		args = append(args, gateArgs...)
+		args = append(args, 20) // k
 		rows, err := raw.QueryContext(ctx, rebind(EnginePostgres, query), args...)
 		if err != nil {
 			t.Fatalf("explain %s: %v", what, err)

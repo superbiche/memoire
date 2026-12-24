@@ -564,6 +564,11 @@ func (h Handler) SearchGET(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter.ExcludeOwnReads = r.URL.Query().Get("include_memoire_reads") != "true"
+	filter.ExcludeProjects = r.URL.Query()["exclude_project"]
+	if err := validProjectExclusions(filter.ExcludeProjects); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	h.search(w, r, r.URL.Query().Get("q"), filter)
 }
 
@@ -586,6 +591,9 @@ func (h Handler) SearchPOST(w http.ResponseWriter, r *http.Request) {
 		// IncludeMemoireReads keeps the captures of Memoire's own reads,
 		// left out by default (Fibery #3097).
 		IncludeMemoireReads bool `json:"include_memoire_reads"`
+		// ExcludeProjects leaves the hits of these projects out: exact keys,
+		// or `prefix*` (Fibery #3055).
+		ExcludeProjects []string `json:"exclude_projects"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -609,6 +617,11 @@ func (h Handler) SearchPOST(w http.ResponseWriter, r *http.Request) {
 		Hybrid:             body.Hybrid,
 		OccurredAfterEpoch: body.OccurredAfterEpoch,
 		ExcludeOwnReads:    !body.IncludeMemoireReads,
+		ExcludeProjects:    body.ExcludeProjects,
+	}
+	if err := validProjectExclusions(filter.ExcludeProjects); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
 	}
 	if err := gateDefaultRawReads(body.IncludeDerived, &filter); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -636,6 +649,9 @@ func (h Handler) Context(w http.ResponseWriter, r *http.Request) {
 		// IncludeMemoireReads keeps the captures of Memoire's own reads,
 		// left out by default (Fibery #3097).
 		IncludeMemoireReads bool `json:"include_memoire_reads"`
+		// ExcludeProjects leaves the hits of these projects out: exact keys,
+		// or `prefix*` (Fibery #3055).
+		ExcludeProjects []string `json:"exclude_projects"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -663,6 +679,11 @@ func (h Handler) Context(w http.ResponseWriter, r *http.Request) {
 		Hybrid:             body.Hybrid,
 		OccurredAfterEpoch: body.OccurredAfterEpoch,
 		ExcludeOwnReads:    !body.IncludeMemoireReads,
+		ExcludeProjects:    body.ExcludeProjects,
+	}
+	if err := validProjectExclusions(filter.ExcludeProjects); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
 	}
 	if err := gateDefaultRawReads(body.IncludeDerived, &filter); err != nil {
 		writeError(w, http.StatusBadRequest, err)
@@ -702,6 +723,11 @@ func (h Handler) Timeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter.ExcludeOwnReads = r.URL.Query().Get("include_memoire_reads") != "true"
+	filter.ExcludeProjects = r.URL.Query()["exclude_project"]
+	if err := validProjectExclusions(filter.ExcludeProjects); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
 	hits, err := h.store.TimelineWithFilter(r.Context(), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -1216,6 +1242,24 @@ func gateDefaultRawReads(includeDerived bool, filter *db.ObservationFilter) erro
 		return errors.New("derived observations are not served by default; pass include_derived=true")
 	}
 	filter.Kind = "raw"
+	return nil
+}
+
+// maxProjectExclusions bounds the exclusion list of one read: each entry is a
+// clause of its query.
+const maxProjectExclusions = 1000
+
+// validProjectExclusions refuses a list that is too long and an entry that
+// names nothing: an empty one, or a `*` alone, which would leave out everything.
+func validProjectExclusions(entries []string) error {
+	if len(entries) > maxProjectExclusions {
+		return fmt.Errorf("too many projects to leave out (%d; at most %d)", len(entries), maxProjectExclusions)
+	}
+	for _, entry := range entries {
+		if strings.TrimSpace(strings.TrimSuffix(entry, "*")) == "" {
+			return errors.New("a project to leave out is a key, or a key prefix followed by *")
+		}
+	}
 	return nil
 }
 

@@ -149,3 +149,67 @@ func TestOwnReadsAreLeftOut(t *testing.T) {
 		})
 	}
 }
+
+// A read can leave projects out, by key or by key prefix, on every engine; the
+// limit counts what is served (Fibery #3055).
+func TestReadsLeaveProjectsOut(t *testing.T) {
+	projects := []string{"tools", "acme", "acme-api", "Acme-Web", "acmeology", "globex/front", "écho-1", "a_me"}
+	for _, eng := range readEngines {
+		t.Run(eng.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := eng.open(t)
+			for i, project := range projects {
+				if _, err := store.Ingest(ctx, EventInput{
+					Project: project, SessionID: "out-" + project, SourceAdapter: "test", EventType: "note", Text: "quokka",
+					SourceEventID: fmt.Sprintf("out-%d", i),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(what string, filter ObservationFilter) []string {
+				t.Helper()
+				hits, err := store.SearchWithFilter(ctx, "quokka", filter)
+				if err != nil {
+					t.Fatalf("search, %s: %v", what, err)
+				}
+				latest, err := store.TimelineWithFilter(ctx, filter)
+				if err != nil {
+					t.Fatalf("timeline, %s: %v", what, err)
+				}
+				var found, listed []string
+				for _, h := range hits {
+					found = append(found, h.Project)
+				}
+				for _, h := range latest {
+					listed = append(listed, h.Project)
+				}
+				slices.Sort(found)
+				slices.Sort(listed)
+				if len(found) != len(listed) || (filter.Limit > len(projects) && !slices.Equal(found, listed)) {
+					t.Errorf("%s: search gives %q, timeline %q", what, found, listed)
+				}
+				return found
+			}
+			for _, tc := range []struct {
+				name    string
+				exclude []string
+				want    []string
+			}{
+				{"nothing", nil, projects},
+				{"a key", []string{"acme"}, []string{"tools", "acme-api", "Acme-Web", "acmeology", "globex/front", "écho-1", "a_me"}},
+				{"a client", []string{"acme", "acme-*"}, []string{"tools", "acmeology", "globex/front", "écho-1", "a_me"}},
+				{"several", []string{"ACME-API", "écho-*", "globex/front", "tools"}, []string{"acme", "Acme-Web", "acmeology", "a_me"}},
+			} {
+				want := slices.Sorted(slices.Values(tc.want))
+				filter := ObservationFilter{Kind: "raw", Limit: 100, ExcludeOwnReads: true, ExcludeProjects: tc.exclude}
+				if got := read(tc.name, filter); !slices.Equal(got, want) {
+					t.Errorf("%s left out: got %q, want %q", tc.name, got, want)
+				}
+				filter.Limit = 2
+				if got := read(tc.name+", limit 2", filter); len(got) != 2 {
+					t.Errorf("%s left out, limit 2: got %q", tc.name, got)
+				}
+			}
+		})
+	}
+}
