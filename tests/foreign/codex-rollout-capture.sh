@@ -121,9 +121,11 @@ JSON
 
 # Failure-injecting queue wrapper. FAILQ_RE: fail at the first event whose
 # source_event_id matches (the events before it are written, as the real
-# batch writer does); FAILQ_SLEEP: seconds to sleep per call. Handles both the
-# batch input and the per-event flags, so the same test can run against an
-# adapter that uses either.
+# batch writer does); FAILQ_SLEEP: seconds to sleep per call; FAILQ_HOLD (a path)
+# with FAILQ_HOLD_RE: the call whose batch holds a matching source_event_id writes
+# FAILQ_HOLD.at, then waits until FAILQ_HOLD exists (300 s at most, and never past
+# the scratch directory). Handles both the batch input and the per-event flags, so
+# the same test can run against an adapter that uses either.
 cat > "$WORK/bin/failq" <<'STUB'
 #!/usr/bin/env bash
 real="$FAILQ_REAL"
@@ -136,6 +138,15 @@ for ((i = 0; i < ${#args[@]}; i++)); do
   esac
 done
 [[ -n "${FAILQ_SLEEP:-}" ]] && sleep "$FAILQ_SLEEP"
+if [[ -n "${FAILQ_HOLD:-}" ]] && { [[ -n "$single" && "$single" =~ $FAILQ_HOLD_RE ]] \
+     || { [[ -n "$batch" ]] && jq -r '.source_event_id' "$batch" | grep -Eq -- "$FAILQ_HOLD_RE"; }; }; then
+  : > "$FAILQ_HOLD.at"
+  end=$((SECONDS + 300))
+  until [[ -e "$FAILQ_HOLD" ]]; do
+    [[ -e "$FAILQ_HOLD.at" ]] && (( SECONDS < end )) || { echo "failq: held and never released" >&2; exit 1; }
+    sleep 0.02
+  done
+fi
 if [[ -n "$batch" && -n "${FAILQ_RE:-}" ]]; then
   n=0
   while IFS= read -r line; do
@@ -185,6 +196,35 @@ runad() {
 }
 XE=""
 QBO=""
+
+# A test acts on a run in flight once the run has WRITTEN something that proves where
+# it is (FAILQ_HOLD.at), never after a fixed time: how long a run takes to get there
+# depends on the load of the host. (run_until of opencode-capture.sh; here `fail` does
+# not end the script, so the caller tests the status.)
+run_until() { # <pid> <what> <command...>: until the command succeeds; 1 when the run ends first or 60 s pass
+  local pid="$1" what="$2" end=$((SECONDS + 60)); shift 2
+  until "$@"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      "$@" && return 0   # (it got there, then ended, between the two tests)
+      fail "$what: the run ended before that"; return 1
+    fi
+    if (( SECONDS >= end )); then
+      kill -KILL -- "-$pid" "$pid" 2>/dev/null   # its process group, when it has one, and itself
+      fail "$what: not in 60 s"; return 1
+    fi
+    sleep 0.02
+  done
+}
+# A zombie holds no file and no lock, unless it still has threads (stat "Zl"): the queue writer,
+# killed in an fsync, is one until the thread of the fsync ends, and it has the lock of the cursor.
+group_gone() { ! ps -eo pgid=,stat= | awk -v g="$1" '$1 == g && ($2 !~ /^Z/ || $2 ~ /l/) { n = 1 } END { exit !n }'; }
+wait_group_gone() { # <pgid> <what>: until no process of the group is left; 60 s at most
+  local end=$((SECONDS + 60))
+  until group_gone "$1"; do
+    (( SECONDS < end )) || { fail "$2: processes of the run are still there after 60 s"; kill -KILL -- "-$1" 2>/dev/null; return 1; }
+    sleep 0.02
+  done
+}
 
 qjson() { cat "$1"/mh/queue/pending/*.json 2>/dev/null; }
 qcount() { ls "$1/mh/queue/pending" 2>/dev/null | wc -l; }
@@ -645,45 +685,52 @@ t_bound() {
     || fail "bounds: bounded runs did not reach the full set ($(qset "$d" | wc -l) vs $(echo "$ref" | wc -l) items)"
 }
 
+cursor_past() { local l; l="$(cursor_line "$1")"; [[ -n "$l" ]] && (( l > $2 )); } # dir line
 t_kill() {
-  local d f ref line prev=0 runs=0 total
+  local d f ref line prev=0 runs=0 total pid
   d="$(mkenv kill)"; f="$d/ss/rollout-big.jsonl"; gen_records th-kill 500 > "$f"
   ref="$(fullpass_set "$f")"
   total="$(wc -l < "$f")"
   local first=""
   while (( runs < 60 )); do
     runs=$((runs + 1))
-    (
-      timeout -s KILL 1.6 env -u MEMOIRE_CAPTURE HOME="$d/home" MEMOIRE_HOME="$d/mh" MEMOIRE_CAPTURE_CURSOR_DIR="$d/cur" \
-        MEMOIRE_QUEUE_BIN="$WORK/bin/failq" FAILQ_REAL="$QUEUE_BIN" FAILQ_SLEEP=0.3 MEMOIRE_CODEX_BATCH_RECORDS=25 \
-        MEMOIRE_PROJECTS_REGISTRY="$WORK/registry.json" MEMOIRE_RESOLVE_PROJECT="$RESOLVER" TMPDIR="$d/tmp" \
-        bash "$ADAPTER" --tail "$f" >/dev/null 2>&1
-      : # (not the last command: the subshell must not be the process timeout kills)
-    ) 2>/dev/null
-    sleep 0.5   # let orphaned children of the killed run finish
+    # Each run is killed once it has moved the cursor, 0 to 0.36 s later so that the kills
+    # fall in every step of the next chunk. (The SIGALRM and the 300 s: see t_term.)
+    timeout -s KILL 300 env -u MEMOIRE_CAPTURE HOME="$d/home" MEMOIRE_HOME="$d/mh" MEMOIRE_CAPTURE_CURSOR_DIR="$d/cur" \
+      MEMOIRE_QUEUE_BIN="$WORK/bin/failq" FAILQ_REAL="$QUEUE_BIN" FAILQ_SLEEP=0.3 MEMOIRE_CODEX_BATCH_RECORDS=25 \
+      MEMOIRE_PROJECTS_REGISTRY="$WORK/registry.json" MEMOIRE_RESOLVE_PROJECT="$RESOLVER" TMPDIR="$d/tmp" \
+      bash "$ADAPTER" --tail "$f" >/dev/null 2>&1 &
+    pid=$!; disown "$pid"   # (bash would report each killed job)
+    run_until "$pid" "bounds: run $runs, to be killed, past line $prev" cursor_past "$d" "$prev" || break
+    sleep "0.$(printf '%02d' $((runs * 6 % 42)))"
+    kill -ALRM "$pid" 2>/dev/null
+    wait_group_gone "$pid" "bounds: run $runs, killed"
     line="$(cursor_line "$d")"
     [[ -z "$first" ]] && first="${line:-none}"
     [[ -n "$line" ]] && (( line >= prev )) || { fail "bounds: the cursor went backwards after a kill ($prev -> $line)"; break; }
     (( line >= total )) && break
     prev="${line:-0}"
   done
-  [[ "$first" != none ]] && (( first > 0 )) || fail "bounds: a run killed after 1.6 s left no cursor (first='$first'): the next run would start again"
-  [[ "$(qset "$d")" == "$ref" ]] && check "bounds: runs killed with SIGKILL every 1.6 s still converge on the full set ($runs runs, first cursor at line $first)" \
+  [[ -n "$first" && "$first" != none ]] && (( first > 0 && first < total )) || fail "bounds: the first killed run left no cursor inside the file (first='$first' of $total): the next run would start again"
+  [[ "$(qset "$d")" == "$ref" ]] && check "bounds: runs killed with SIGKILL, each a chunk or so further, still converge on the full set ($runs runs, first cursor at line $first)" \
     || fail "bounds: killed runs did not converge ($(qset "$d" | wc -l) vs $(echo "$ref" | wc -l) items after $runs runs)"
 }
 
 t_term() {
-  local d f rc line
+  local d f rc line pid
   d="$(mkenv term)"; f="$d/ss/rollout-big.jsonl"; gen_records th-term 300 > "$f"
-  (
-    timeout 1.5 env -u MEMOIRE_CAPTURE HOME="$d/home" MEMOIRE_HOME="$d/mh" MEMOIRE_CAPTURE_CURSOR_DIR="$d/cur" \
-      MEMOIRE_QUEUE_BIN="$WORK/bin/failq" FAILQ_REAL="$QUEUE_BIN" FAILQ_SLEEP=0.3 MEMOIRE_CODEX_BATCH_RECORDS=20 \
-      MEMOIRE_PROJECTS_REGISTRY="$WORK/registry.json" MEMOIRE_RESOLVE_PROJECT="$RESOLVER" TMPDIR="$d/tmp" \
-      bash "$ADAPTER" --tail "$f" >/dev/null 2>&1
-    echo $? > "$d/rc"
-  ) 2>/dev/null
-  sleep 0.5
-  rc="$(cat "$d/rc")"; line="$(cursor_line "$d")"
+  # The run is held in the queue write of its third chunk, then the time of `timeout` runs
+  # out: a SIGALRM is what its own timer sends it. The 300 s only bound a test that is stuck.
+  timeout 300 env -u MEMOIRE_CAPTURE HOME="$d/home" MEMOIRE_HOME="$d/mh" MEMOIRE_CAPTURE_CURSOR_DIR="$d/cur" \
+    MEMOIRE_QUEUE_BIN="$WORK/bin/failq" FAILQ_REAL="$QUEUE_BIN" FAILQ_HOLD="$d/hold" FAILQ_HOLD_RE='^codex:th-term:45$' MEMOIRE_CODEX_BATCH_RECORDS=20 \
+    MEMOIRE_PROJECTS_REGISTRY="$WORK/registry.json" MEMOIRE_RESOLVE_PROJECT="$RESOLVER" TMPDIR="$d/tmp" \
+    bash "$ADAPTER" --tail "$f" >/dev/null 2>&1 &
+  pid=$!
+  run_until "$pid" "bounds: the run to end by SIGTERM in its third chunk" test -e "$d/hold.at" || { wait "$pid" 2>/dev/null; return; }
+  kill -ALRM "$pid"
+  wait "$pid" 2>/dev/null; rc=$?
+  wait_group_gone "$pid" "bounds: a run ended by SIGTERM"   # (timeout makes its own process group)
+  line="$(cursor_line "$d")"
   [[ "$rc" == 124 ]] || fail "bounds: timeout's own status should be 124, got $rc"
   [[ -n "$line" ]] && (( line > 0 )) || fail "bounds: a run ended by SIGTERM left no cursor (line='$line')"
   [[ -z "$(ls -A "$d/tmp")" ]] || fail "bounds: a run ended by SIGTERM left files in TMPDIR: $(ls -A "$d/tmp" | tr '\n' ' ')"
@@ -1017,23 +1064,18 @@ t_partial_id() {
 # workdir - private work directory under the Memoire home, cleared after a kill
 # ============================================================================
 wd_runs() { ls "$1/mh/tmp/codex-capture" 2>/dev/null | grep -c '^run\.'; }
-wd_wait() { # dir : wait (5 s) until a run has its events file
-  local i
-  for ((i = 0; i < 100; i++)); do
-    ls "$1"/mh/tmp/codex-capture/run.*/events >/dev/null 2>&1 && return 0
-    sleep 0.05
-  done
-  return 1
-}
 t_workdir() {
   local d f base pid marker="zqxmarker$$$RANDOM"
   d="$(mkenv workdir)"; f="$d/ss/rollout-w.jsonl"; base="$d/mh/tmp/codex-capture"
   { gen_records th-wd 120; asst 121 "texte secret $marker é"; } > "$f"
   touch "$d/stamp"
+  # Each run in flight is held in the queue write of the record with the marker, for as
+  # long as the checks take: the conversation is then in its work directory.
+  local -x FAILQ_HOLD="$d/hold1" FAILQ_HOLD_RE='^codex:th-wd:121$'
   # 1. a run in flight: private directory, private files, no copy in TMPDIR or /tmp
-  ( QBO="$WORK/bin/failq" XE="FAILQ_SLEEP=2 MEMOIRE_CODEX_BATCH_RECORDS=1000" runad "$d" --tail "$f" >/dev/null 2>&1 ) &
+  ( QBO="$WORK/bin/failq" XE="MEMOIRE_CODEX_BATCH_RECORDS=1000" runad "$d" --tail "$f" >/dev/null 2>&1 ) &
   pid=$!
-  if ! wd_wait "$d"; then fail "workdir: no work directory appeared under $base"; wait "$pid"; return; fi
+  run_until "$pid" "workdir: a run at work under $base" test -e "$d/hold1.at" || { : > "$d/hold1"; wait "$pid" 2>/dev/null; return; }
   [[ "$(stat -c %a "$d/mh/tmp")" == 700 && "$(stat -c %a "$base")" == 700 ]] || fail "workdir: $d/mh/tmp and codex-capture must be mode 700"
   [[ -z "$(find "$base" -mindepth 1 -type d ! -perm 700 2>/dev/null)" ]] || fail "workdir: a work directory is not mode 700"
   [[ -z "$(find "$base" -type f ! -perm 600 2>/dev/null)" ]] || fail "workdir: a work file is not mode 600: $(find "$base" -type f ! -perm 600 | head -3 | tr '\n' ' ')"
@@ -1041,36 +1083,35 @@ t_workdir() {
   [[ -z "$(ls -A "$d/tmp")" ]] || fail "workdir: TMPDIR was used: $(ls -A "$d/tmp" | tr '\n' ' ')"
   [[ -z "$(find /tmp -maxdepth 3 -type f -newer "$d/stamp" 2>/dev/null | xargs -r grep -l "$marker" 2>/dev/null)" ]] \
     || fail "workdir: conversation text reached /tmp"
+  : > "$d/hold1"
   wait "$pid"
   [[ "$(wd_runs "$d")" == 0 ]] || fail "workdir: a finished run left $(wd_runs "$d") work directory(ies)"
   # 2. kill -9 in the middle of a chunk: one directory is left (its lock is free once the
   # group is dead); the next run removes it, holds at most one while it runs, none after.
   qreset "$d"; rm -f "$d"/cur/*
+  FAILQ_HOLD="$d/hold2"
   env -u MEMOIRE_CAPTURE HOME="$d/home" MEMOIRE_HOME="$d/mh" MEMOIRE_CAPTURE_CURSOR_DIR="$d/cur" \
-    MEMOIRE_QUEUE_BIN="$WORK/bin/failq" FAILQ_REAL="$QUEUE_BIN" FAILQ_SLEEP=5 MEMOIRE_CODEX_BATCH_RECORDS=1000 \
+    MEMOIRE_QUEUE_BIN="$WORK/bin/failq" FAILQ_REAL="$QUEUE_BIN" MEMOIRE_CODEX_BATCH_RECORDS=1000 \
     MEMOIRE_PROJECTS_REGISTRY="$WORK/registry.json" MEMOIRE_RESOLVE_PROJECT="$RESOLVER" TMPDIR="$d/tmp" \
     setsid bash "$ADAPTER" --tail "$f" >/dev/null 2>&1 &
   pid=$!
-  wd_wait "$d" || { fail "workdir: the run to kill never started"; kill -9 -- "-$pid" 2>/dev/null; return; }
+  run_until "$pid" "workdir: the run to kill at work" test -e "$d/hold2.at" || { wait "$pid" 2>/dev/null; return; }
   kill -9 -- "-$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
-  sleep 0.3
+  wait_group_gone "$pid" "workdir: after kill -9"
   [[ "$(wd_runs "$d")" == 1 ]] || fail "workdir: after kill -9 want 1 leftover work directory, got $(wd_runs "$d")"
   # a live run's directory is not removed by another run, whatever its age: hold one
-  # alive (slow queue), age its directory, start a second run on another file
+  # alive (held queue write), age its directory, start a second run on another file
   local g="$d/ss/rollout-w2.jsonl"; gen_records th-wd2 30 > "$g"
-  ( QBO="$WORK/bin/failq" XE="FAILQ_SLEEP=3 MEMOIRE_CODEX_BATCH_RECORDS=1000" runad "$d" --tail "$f" >/dev/null 2>&1 ) &
+  FAILQ_HOLD="$d/hold3"
+  ( QBO="$WORK/bin/failq" XE="MEMOIRE_CODEX_BATCH_RECORDS=1000" runad "$d" --tail "$f" >/dev/null 2>&1 ) &
   pid=$!
-  local i seen=0
-  for ((i = 0; i < 100; i++)); do
-    (( $(wd_runs "$d") >= 1 )) && ls "$base"/run.*/events >/dev/null 2>&1 && { seen=1; break; }
-    sleep 0.05
-  done
-  (( seen == 1 )) || fail "workdir: the second run never showed its work directory"
+  run_until "$pid" "workdir: the second run at work" test -e "$d/hold3.at" || { : > "$d/hold3"; wait "$pid" 2>/dev/null; return; }
   [[ "$(wd_runs "$d")" == 1 ]] || fail "workdir: while the next run works, want exactly 1 work directory (the leftover cleared), got $(wd_runs "$d")"
   touch -d '3 days ago' "$base"/run.* 2>/dev/null
   ( QBO="$WORK/bin/failq" XE="FAILQ_SLEEP=0.2 MEMOIRE_CODEX_BATCH_RECORDS=1000" runad "$d" --tail "$g" >/dev/null 2>&1 )
   [[ "$(wd_runs "$d")" == 1 ]] || fail "workdir: a run that ended, and another that started, must leave the aged directory of the live run alone (got $(wd_runs "$d") directories)"
+  : > "$d/hold3"
   wait "$pid"
   [[ "$(wd_runs "$d")" == 0 ]] || fail "workdir: after the runs, $(wd_runs "$d") work directory(ies) remain"
   (( FAILURES == 0 )) && check "workdir: private (700/600) under the Memoire home, no copy in TMPDIR or /tmp; kill -9 leaves one directory, the next run clears it (an aged directory of a LIVE run is kept: the lock decides)"
