@@ -11,7 +11,8 @@ set -euo pipefail
 # to assert the identity-table re-key end-state. Sections 7-9 (Fibery #237)
 # apply to copies of a fully migrated store: derive_intents, a target that
 # already holds rows, refused scopes. Section 10 (Fibery #3582): an alias that
-# is another entry's key. Section 11 (Fibery #3583): observation_usage. It NEVER
+# is another entry's key. Section 11 (Fibery #3583): observation_usage.
+# Section 12 (Fibery #3584): registry paths with trailing slashes. It NEVER
 # touches the live store — everything lives under mktemp.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -408,4 +409,58 @@ for old in "$TMP/pre-usage-10.db" "$TMP/pre-usage-18.db"; do
   check "${old##*/}: events" "2;" "$(q "$old" "SELECT count(*) FROM events WHERE project='personal-app-one';")"
 done
 
-echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key"
+# --- Fibery #3584 ----------------------------------------------------------
+
+# 12. A registry path may end with slashes, like --from-path and the resolver
+#     accept. Same plan and same end state as the bare path.
+slash_registry() { # <file> <broad path> <nested path>
+  printf '{"schema":"liaison-memoire-projects/1","projects":{"personal-infra":{"display":"infra-x","paths":["%s"]},"aa-srv-one":{"display":"srv-x","paths":["%s"]}}}\n' "$2" "$3" > "$1"
+}
+KEYED="SELECT idempotency_key,project FROM events ORDER BY idempotency_key;"
+WANT_KEYED="e1|personal-infra;e2|aa-srv-one;e3|infra;e4|app-one;e5|app-one-alt;e7|infrastructure;"
+BROAD=/home/ops/dev/alpha/infra
+NESTED=/home/ops/dev/alpha/infra/servers/srv-one
+slash_registry "$TMP/bare.json" "$BROAD" "$NESTED"
+cp "$FULL" "$TMP/slash-bare.db"
+bare_plan="$(bash "$SCRIPT" --db "$FULL" --plan "$TMP/bare.json" | grep -v '^registry: ')"
+grep -qF -- "-- path $BROAD  ->  personal-infra" <<<"$bare_plan" || fail "bare path: missing from the plan"
+move "$TMP/slash-bare.db" --plan "$TMP/bare.json" >/dev/null || fail "bare path: apply failed"
+check "bare path: events" "$WANT_KEYED" "$(q "$TMP/slash-bare.db" "$KEYED")"
+#     The last form makes the broad path longer than the nested one as written:
+#     the broad -> specific order must be that of the trimmed paths.
+for form in "$BROAD/ $NESTED/" "$BROAD// $NESTED" "$BROAD $NESTED///" "$BROAD////////////////////////// $NESTED"; do
+  slash_registry "$TMP/slash.json" "${form% *}" "${form#* }"
+  plan="$(bash "$SCRIPT" --db "$FULL" --plan "$TMP/slash.json" | grep -v '^registry: ')"
+  diff <(printf '%s\n' "$bare_plan") <(printf '%s\n' "$plan") >&2 || fail "trailing slash ($form): the plan differs from the bare path's"
+  cp "$FULL" "$TMP/slash.db"
+  move "$TMP/slash.db" --plan "$TMP/slash.json" >/dev/null || fail "trailing slash ($form): apply failed"
+  check "trailing slash ($form): events" "$WANT_KEYED" "$(q "$TMP/slash.db" "$KEYED")"
+  check "trailing slash ($form): sessions" "$(q "$TMP/slash-bare.db" "SELECT session_id,project FROM sessions ORDER BY 1;")" \
+    "$(q "$TMP/slash.db" "SELECT session_id,project FROM sessions ORDER BY 1;")"
+done
+
+#     A one-component registry path is legitimate (a scratch entry for /tmp),
+#     and `/` stays `/`: it matches the root itself, not every path.
+SHORT="$TMP/short.db"
+cp "$FULL" "$SHORT"
+sqlite3 "$SHORT" <<'SQL'
+INSERT INTO events(idempotency_key,session_id,project,source_adapter,event_type,cwd,payload_json,occurred_at_epoch,received_at_epoch) VALUES
+ ('t1','s_tmp','tmp','cc','x','/tmp','{}',1020,1020),
+ ('t2','s_tmp','work','cc','x','/tmp/work','{}',1021,1021),
+ ('t3','s_tmpx','tmpx','cc','x','/tmpx','{}',1022,1022),
+ ('t4','s_root','root','cc','x','/','{}',1023,1023);
+SQL
+for form in /tmp /tmp/ /tmp//; do
+  for rootform in / //; do
+    printf '{"schema":"liaison-memoire-projects/1","projects":{"scratch":{"display":"scratch","scratch":true,"paths":["%s"]},"rootfs":{"paths":["%s"]}}}\n' "$form" "$rootform" > "$TMP/short.json"
+    cp "$SHORT" "$TMP/short-run.db"
+    out="$(move "$TMP/short-run.db" --plan "$TMP/short.json")" || fail "short paths ($form $rootform): apply failed"
+    grep -qF -- '-- path /tmp  ->  scratch' <<<"$out" || fail "short paths ($form $rootform): /tmp missing from the plan"
+    grep -qF -- '-- path /  ->  rootfs' <<<"$out" || fail "short paths ($form $rootform): / missing from the plan"
+    check "short paths ($form $rootform)" \
+      "e1|infra;e2|infra;e3|infra;e4|app-one;e5|app-one-alt;e7|infrastructure;t1|scratch;t2|scratch;t3|tmpx;t4|rootfs;" \
+      "$(q "$TMP/short-run.db" "$KEYED")"
+  done
+done
+
+echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key, trailing slashes"

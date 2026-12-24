@@ -128,6 +128,14 @@ usage() {
 # Escape a value for a single-quoted SQL string literal.
 sqlit() { local s=${1//\'/\'\'}; printf '%s' "$s"; }
 
+# Strip trailing slashes from a path (keep a lone "/"), as the resolver does:
+# stored cwds carry none, so a path that keeps one matches nothing.
+trim_slashes() {
+  local p="$1"
+  while [[ "$p" == */ && "$p" != "/" ]]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+
 # Component-boundary cwd predicate for an already-chosen path.
 # Matches the exact dir or a descendant across a "/" boundary; never a sibling
 # like /home/a/bc for prefix /home/a/b. Uses SQL length()/substr so char counts
@@ -164,7 +172,7 @@ if [[ -n "$FROM_PATH" || -n "$TO_ID" ]]; then
   [[ -n "$FROM_PATH" && -n "$TO_ID" ]] || die "--from-path requires --to"
   [[ -n "$PLAN_FILE" ]] && die "--from-path and --plan are mutually exclusive"
   [[ "$FROM_PATH" == /* ]] || die "--from-path must be an absolute path"
-  while [[ "$FROM_PATH" == */ && "$FROM_PATH" != "/" ]]; do FROM_PATH="${FROM_PATH%/}"; done
+  FROM_PATH="$(trim_slashes "$FROM_PATH")"
   # `/` makes the descendant predicate compare against '//', which no cwd
   # matches: the run moves nothing and its residual check still reads 0. A
   # one-component path is a system directory, not a project.
@@ -404,6 +412,8 @@ elif [[ "$MODE" == "plan" ]]; then
   for key in "${KEYS[@]}"; do
     mapfile -t paths < <(jq -r --arg k "$key" '.projects[$k].paths[]? // empty' "$PLAN_FILE")
     for p in "${paths[@]}"; do
+      # Before the length is taken: it decides broad -> specific.
+      p="$(trim_slashes "$p")"
       [[ -n "$p" ]] && PAIRS+=("${#p}"$'\t'"$p"$'\t'"$key")
     done
   done
