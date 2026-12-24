@@ -129,6 +129,8 @@ timeout 5 env MEMOIRE_HOME="$WORK/home" \
   MEMOIRE_DB= \
   MEMOIRE_DB_ENV_FILE="$WORK/fifo.env" \
   MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
+  MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/noop-capture" \
+  MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/noop-capture" \
   MEMOIRE_DERIVE_KEY_ENV=HOME \
   bash "$SWEEP" || fail "kill-switched sweep must exit 0 instantly with a FIFO env file"
 grep -q "sweep skipped=auto_derive_disabled" "$LOG" || fail "sweep kill marker missing"
