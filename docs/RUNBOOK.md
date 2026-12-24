@@ -2128,6 +2128,30 @@ else falls back to its default and is named in the log line (`invalid_knobs=`).
   Nothing else is built for Alertmanager: this is the seam.
 - Log: one line per run on stderr, so in the journal under the timer:
   `memoire-capture-health: state=warn firing=backlog_age pending_total=3 oldest_s=700 failed=0 prev=ok event=change notify=sent sink=none ms=48`.
+  A run where `backlog_depth` fires logs a second line, below.
+
+**What a backlog is made of.** Pending files drain before anyone can look at
+them, so every run where `backlog_depth` fires, `--status` included, first logs
+what `queue/pending` holds:
+`memoire-capture-health: backlog_breakdown scanned=31 bytes=7355 sessions=9 pairs=7 top=claude-code/claude_Stop:9,claude-code/claude_PostToolUse:7,codex-cli/codex_item:4,opencode/turn:4,pi-extension/pi_entry:3 malformed=0 drained=0 unreadable=0 skipped=0`.
+
+| Key | Meaning |
+|---|---|
+| `scanned`, `bytes` | envelopes read, and their total size |
+| `sessions` | distinct `session_id` values |
+| `pairs`, `top` | distinct (`source_adapter`, `event_type`) pairs, and the five largest as `adapter/event_type:count` |
+| `malformed` | scanned files that are not a JSON object |
+| `drained` | files that left `pending` between the listing and the read: the queue is moving |
+| `unreadable` | files the check may not read |
+| `skipped` | files past the bounds of one run (2000 files, 64 MiB), not read |
+
+The line carries metadata only. An adapter or event type that is not made of at
+most 64 letters, digits, `.`, `_` or `-` is printed as `invalid`, an absent one as
+`missing`, and session ids are counted, never printed. Inflight items count for
+`backlog_depth` but are not in the breakdown. When the envelopes cannot be read
+within 10 s the line says `error=scan-failed`; the check itself goes on. The status
+JSON and the sink payload do not carry the breakdown. To list past ones:
+`journalctl --user -u memoire-capture-health.service -g backlog_breakdown`.
 
 **The sink contract.** A poster for Alertmanager or any other system is written
 from this section alone. The sink is started once per event and never on a run

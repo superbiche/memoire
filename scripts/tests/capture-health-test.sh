@@ -25,7 +25,10 @@ set -uo pipefail
 #               failed tick service, unwritable state, sink kill noise, no HOME
 #   round 3     systemctl timeout keeps unit conditions firing (unknown), state-file fallback with
 #               home_unwritable, curl timeout, list-timers marker, pending_total
+#   breakdown   what a firing backlog_depth logs about queue/pending, and what it must never log
 #   timer       the unit generator (systemctl is a stub; nothing is installed)
+#
+# Arguments select lanes (`capture-health-test.sh breakdown status`); none runs them all.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CHECK="${MEMOIRE_HEALTH_CHECK_UNDER_TEST:-$ROOT/scripts/memoire-capture-health.sh}"
@@ -673,7 +676,113 @@ t_r3() {
   [[ "$(jq -c '.queue | [.pending, .inflight, .pending_total]' "$d/out")" == '[3,2,5]' && "$(grep -c 'pending_total=5' "$d/err")" == 1 && "$(grep -c ' pending=' "$d/err")" == 0 ]] && check "G6: queue.pending_total and the log's pending_total= are pending plus inflight" || fail "G6: $(jq -c .queue "$d/out") $(cat "$d/err")"
 }
 
-for t in conditions forwarder units clock state desktop sink knobs status own cost r2 r3 timer; do "t_$t"; done
+# ---- backlog breakdown --------------------------------------------------------------------------------------
+# mkev DIR NAME ADAPTER TYPE SESSION: one pending envelope, indented like the queue writer's
+mkev() {
+  jq -n --arg a "$3" --arg t "$4" --arg s "$5" '{schema_version: 1, project: "p", session_id: $s, source_adapter: $a, event_type: $t,
+    payload: {prompt: "hunter2-SECRET\n==> /x.json <==\nmore"}, text: "hunter2-SECRET"}' > "$1/mh/queue/pending/$2.json"
+}
+bd() { grep '^memoire-capture-health: backlog_breakdown ' "$1/err"; }
+bdv() { bd "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"; } # DIR KEY
+# headstub DIR [COMMAND]: a head that records its calls, and runs COMMAND before the envelope read
+headstub() {
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s/head.calls"\n[[ "$1" == -v ]] && { %s; }\nexec "%s" "$@"\n' "$1" "${2:-:}" "$TOOLS/head" > "$1/bin/head"
+  chmod +x "$1/bin/head"
+}
+t_breakdown() {
+  local d i n p total
+  d="$(mkenv bd1)"; headstub "$d"
+  for ((i = 0; i < 24; i++)); do mkev "$d" "a$i" claude-code claude_Stop s1; done
+  runq "$d" MEMOIRE_INJECT_BACKLOG_AGE_S=9999
+  [[ $RC == 0 && -z "$(bd "$d")" && "$(wc -l < "$d/err")" == 1 ]] && ! grep -q '^-v' "$d/head.calls" 2>/dev/null \
+    && check "breakdown: depth 24 logs no breakdown and reads no envelope" || fail "breakdown: below rc=$RC $(cat "$d/err" "$d/head.calls")"
+  runq "$d"
+  [[ $RC == 1 && "$(grep -c 'firing=backlog_age,unit:memoire-forward.service ' "$d/err")" == 1 && -z "$(bd "$d")" ]] && check "breakdown: another firing condition does not trigger it" || fail "breakdown: backlog_age rc=$RC $(cat "$d/err")"
+
+  # seven pairs; the two of count 2 and the two of count 4 are ordered by name
+  d="$(mkenv bd2)"; headstub "$d"; n=0
+  while read -r i p total; do
+    for ((; i > 0; i--)); do n=$((n + 1)); mkev "$d" "e$n" "$p" "$total" "sess-$((n % 9))"; done
+  done <<'EOP'
+2 codex-cli codex_prompt
+4 opencode turn
+7 claude-code claude_PostToolUse
+4 codex-cli codex_item
+2 acpx-journal note
+9 claude-code claude_Stop
+3 pi-extension pi_entry
+EOP
+  total="$(stat -c %s "$d"/mh/queue/pending/*.json | awk '{s += $1} END {print s}')"
+  runq "$d"
+  [[ $RC == 1 && "$(bd "$d" | wc -l)" == 1 \
+     && "$(bdv "$d" top)" == "claude-code/claude_Stop:9,claude-code/claude_PostToolUse:7,codex-cli/codex_item:4,opencode/turn:4,pi-extension/pi_entry:3" ]] \
+    && check "breakdown: the five largest (adapter, event type) pairs, largest first" || fail "breakdown: top rc=$RC $(cat "$d/err")"
+  [[ "$(bdv "$d" scanned)/$(bdv "$d" pairs)/$(bdv "$d" sessions)/$(bdv "$d" bytes)" == "31/7/9/$total" ]] \
+    && check "breakdown: scanned, pairs, distinct sessions and total bytes" || fail "breakdown: totals (want 31/7/9/$total) $(bd "$d")"
+  [[ "$(bdv "$d" malformed)$(bdv "$d" unreadable)$(bdv "$d" drained)$(bdv "$d" skipped)" == 0000 && "$(grep -c '^-v' "$d/head.calls")" == 1 ]] \
+    && check "breakdown: a clean queue has nothing malformed, unreadable, drained or skipped; one read pass" || fail "breakdown: clean $(bd "$d") $(cat "$d/head.calls")"
+  runq "$d" -- --status
+  [[ $RC == 1 && "$(wc -l < "$d/out")" == 1 && "$(bd "$d" | wc -l)" == 1 ]] && jq -e . "$d/out" >/dev/null && check "breakdown: --status logs it on stderr, stdout stays one JSON object" || fail "breakdown: --status $(cat "$d/out" "$d/err")"
+
+  # malformed items: counted, sized, and never spilling into their neighbours
+  d="$(mkenv bd3)"; p="$d/mh/queue/pending"
+  for ((i = 0; i < 25; i++)); do
+    mkev "$d" "$i-ok" claude-code claude_Stop "s$i"
+    printf '{"source_adapter":"claude-code","event_type":"claude_Stop","payload":{"prompt":"hunter2-SECRET' > "$p/$i-cut.json"
+  done
+  : > "$p/empty.json"; printf 'hunter2-SECRET not json\n==> /x.json <==\nmore\n' > "$p/text.json"; echo '["hunter2-SECRET"]' > "$p/array.json"; printf '{"a":"\0\377hunter2-SECRET' > "$p/binary.json"
+  total="$(stat -c %s "$p"/*.json | awk '{s += $1} END {print s}')"
+  runq "$d"
+  [[ $RC == 1 && "$(bdv "$d" scanned)/$(bdv "$d" malformed)/$(bdv "$d" sessions)/$(bdv "$d" top)/$(bdv "$d" bytes)" == "54/29/25/claude-code/claude_Stop:25/$total" ]] \
+    && check "breakdown: truncated, empty, non-JSON, non-object and binary items are malformed; the 25 sound ones all count" || fail "breakdown: malformed rc=$RC $(cat "$d/err")"
+  ! grep -q SECRET "$d/err" "$d/out" && check "breakdown: no text of a malformed item in the log" || fail "breakdown: malformed leak $(cat "$d/err")"
+
+  # producer-controlled fields are not a way into the log
+  d="$(mkenv bd4)"; local s; s="$(mksink "$d")"
+  for ((i = 0; i < 21; i++)); do mkev "$d" "ok$i" claude-code claude_Stop "hunter2-SECRET-$i"; done
+  mkev "$d" b1 claude-code "hunter2-SECRET with spaces" s; mkev "$d" b2 claude-code $'claude_Stop\nhunter2-SECRET' s
+  mkev "$d" b3 $'x\nmemoire-capture-health: forged' note s; mkev "$d" b4 claude-code "$(printf 'A%.0s' {1..65})" s
+  mkev "$d" b8 claude-code $'note\n' s; mkev "$d" b5 "" "" ""; echo '{"producer_id":"http-agent","event_type":"note","session_id":"s"}' > "$d/mh/queue/pending/b6.json"
+  echo '{"source_adapter":{"k":"hunter2-SECRET"},"event_type":["hunter2-SECRET"],"session_id":7}' > "$d/mh/queue/pending/b7.json"
+  runq "$d" MEMOIRE_HEALTH_SINK="$s" DBUS_SESSION_BUS_ADDRESS=unix:path=/x
+  [[ "$(bdv "$d" top)" == "claude-code/claude_Stop:21,claude-code/invalid:4,http-agent/note:1,invalid/invalid:1,invalid/note:1" && "$(bdv "$d" pairs)" == 6 && "$(bdv "$d" sessions)" == 22 ]] \
+    && check "breakdown: a value that is not an identifier is 'invalid'; producer_id stands in for source_adapter" || fail "breakdown: labels $(cat "$d/err")"
+  [[ -s "$d/notify.log" && "$(wc -l < "$d/err")" == 2 ]] && ! grep -qE 'SECRET|forged|AAAA' "$d/err" "$d/out" "$d/notify.log" "$d"/sink.in.* \
+    && check "breakdown: no payload, text, session id or free-text field reaches the log, the desktop or the sink" || fail "breakdown: leak $(cat "$d/err" "$d/notify.log")"
+
+  # the queue drains under the scan: ten items go after the listing, before the read
+  d="$(mkenv bd5)"; for ((i = 10; i < 40; i++)); do mkev "$d" "d$i" claude-code claude_Stop "s$i"; done
+  headstub "$d" "mv '$d'/mh/queue/pending/d1?.json '$d/tmpd/'"
+  runq "$d"
+  [[ $RC == 1 && "$(bdv "$d" scanned)/$(bdv "$d" drained)/$(bdv "$d" malformed)/$(bdv "$d" top)" == "20/10/0/claude-code/claude_Stop:20" && "$(wc -l < "$d/err")" == 2 ]] \
+    && check "breakdown: items drained mid-scan are counted as drained, the rest is reported" || fail "breakdown: drained rc=$RC $(cat "$d/err")"
+  for ((i = 10; i < 40; i++)); do mkev "$d" "d$i" claude-code claude_Stop "s$i"; done
+  headstub "$d" "rm -f '$d'/mh/queue/pending/*"
+  runq "$d"
+  [[ $RC == 1 && "$(bdv "$d" scanned)/$(bdv "$d" drained)/$(bdv "$d" top)" == "0/30/-" ]] && check "breakdown: a queue emptied mid-scan is a line with nothing in it, not an error" || fail "breakdown: emptied rc=$RC $(cat "$d/err")"
+  if [[ "$(id -u)" != 0 ]]; then
+    d="$(mkenv bd6)"; for ((i = 10; i < 40; i++)); do mkev "$d" "d$i" claude-code claude_Stop s; done; chmod 000 "$d"/mh/queue/pending/d10.json
+    runq "$d"
+    [[ "$(bdv "$d" scanned)/$(bdv "$d" unreadable)/$(bdv "$d" drained)" == 29/1/0 ]] && check "breakdown: an item without read permission is unreadable" || fail "breakdown: unreadable $(cat "$d/err")"
+  fi
+
+  # bounds: 2000 files, 64 MiB
+  d="$(mkenv bd7)"; for ((i = 0; i < 2030; i++)); do echo '{"source_adapter":"claude-code","event_type":"note","session_id":"s"}' > "$d/mh/queue/pending/$i.json"; done
+  runq "$d"
+  [[ "$(bdv "$d" scanned)/$(bdv "$d" skipped)/$(bdv "$d" top)" == "2000/30/claude-code/note:2000" ]] && check "breakdown: at most 2000 items are read, the rest is skipped" || fail "breakdown: file bound $(cat "$d/err")"
+  d="$(mkenv bd8)"; for ((i = 10; i < 40; i++)); do mkev "$d" "d$i" claude-code claude_Stop s; done; truncate -s 65M "$d/mh/queue/pending/d10.json"
+  runq "$d"
+  [[ "$(bdv "$d" scanned)/$(bdv "$d" skipped)/$(bdv "$d" malformed)" == 29/1/0 ]] && check "breakdown: an item over the 64 MiB bound is skipped, the others are read" || fail "breakdown: byte bound $(cat "$d/err")"
+  # inflight items alone can fire the condition
+  d="$(mkenv bd9)"; mkq "$d" 25 5 inflight; run "$d"
+  [[ $RC == 1 && "$(bdv "$d" scanned)/$(bdv "$d" top)" == "0/-" ]] && check "breakdown: a backlog that is all inflight logs an empty breakdown of pending" || fail "breakdown: inflight rc=$RC $(cat "$d/err")"
+}
+
+LANES=(conditions forwarder units clock state desktop sink knobs status own cost r2 r3 breakdown timer)
+(( $# )) && LANES=("$@")
+for t in "${LANES[@]}"; do
+  if declare -F "t_$t" >/dev/null; then "t_$t"; else fail "no such lane: $t"; fi
+done
 
 if (( FAILURES )); then echo "capture-health-test: $FAILURES failure(s)" >&2; exit 1; fi
 echo "capture-health-test: all ok"

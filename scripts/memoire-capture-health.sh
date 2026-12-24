@@ -38,12 +38,16 @@ set -uo pipefail
 # writable of $XDG_RUNTIME_DIR/memoire-health-state.json and
 # ${TMPDIR:-/tmp}/memoire-health-state-<uid>.json, with a home_unwritable warn.
 # Test hooks: MEMOIRE_HEALTH_NOW (epoch), MEMOIRE_HEALTH_NO_NOTIFY=1.
+#
+# While backlog_depth fires, a second log line says what the backlog is made of
+# (see backlog_breakdown): pending files drain before anyone can look at them.
 
 NAME=memoire-capture-health
 T0_MS=""
 [[ -n "${EPOCHREALTIME:-}" ]] && T0_MS="${EPOCHREALTIME//[.,]/}"
 
-# One log line per run, stderr (the journal under the timer), `name: key=value`.
+# One log line per run, stderr (the journal under the timer), `name: key=value`;
+# backlog_breakdown adds one of its own.
 LOGKV=""
 kv() { LOGKV+=" $1=$2"; }
 emit_log() {
@@ -242,8 +246,68 @@ else
   skip forward_status:absent
 fi
 
+# backlog_breakdown: one pass over queue/pending, one log line. At most
+# BD_FILES files and BD_BYTES bytes are read, in directory order, for at most
+# BD_TIMEOUT_S; the rest is counted in skipped=. Metadata only: an envelope's
+# adapter and event type are printed when they look like identifiers and as
+# "invalid" otherwise, so no text a producer put there reaches the journal.
+#   scanned     envelopes read            bytes      their total size
+#   sessions    distinct session ids      pairs      distinct adapter/event_type
+#   top         the 5 largest pairs, as adapter/event_type:count
+#   malformed   scanned, not a JSON object
+#   unreadable  permission denied         drained    gone between listing and reading
+#   skipped     over the file or byte bound
+BD_FILES=2000; BD_BYTES=67108864; BD_TIMEOUT_S=10
+backlog_breakdown() {
+  local size path sizes="" skipped=0 unreadable=0 drained=0 files=() out
+  # "<size> <path>" for each file within the bounds, then "skipped <n>".
+  while read -r size path; do
+    if [[ "$size" == skipped ]]; then skipped="$path"
+    elif [[ -r "$path" ]]; then files+=("$path"); sizes+="$size $path"$'\n'
+    elif [[ -e "$path" ]]; then unreadable=$(( unreadable + 1 ))
+    else drained=$(( drained + 1 )); fi
+  done < <(find "$MEMOIRE_HOME/queue/pending" -maxdepth 1 -name '*.json' -type f -printf '%s %p\n' 2>/dev/null \
+    | awk -v files="$BD_FILES" -v bytes="$BD_BYTES" \
+        '{ if (n < files && b + $1 <= bytes) { n++; b += $1; print } else s++ } END { print "skipped", s + 0 }')
+  # head -v puts "==> path <==" on a line of its own before each file, also after
+  # one that does not end with a newline, and goes on when a file is gone: a
+  # truncated envelope never runs into the next one. awk reads the sizes, up to
+  # an empty line, then puts each envelope on one line, "<size> <envelope>": a
+  # line break inside JSON is only layout. In jq, \z and not $, which also
+  # accepts a value that ends with a newline.
+  # shellcheck disable=SC2016 # an awk and a jq program
+  out="$({ printf '%s\n' "$sizes"
+           (( ${#files[@]} == 0 )) || head -v -c "$BD_BYTES" -- "${files[@]}"
+           true # head exits 1 when a file is gone (pipefail)
+         } 2>/dev/null | LC_ALL=C awk '
+    BEGIN { listing = 1; ORS = " " }
+    listing { if ($0 == "") listing = 0; else { i = index($0, " "); size[substr($0, i + 1)] = substr($0, 1, i - 1) } next }
+    /^==> .* <==$/ && (substr($0, 5, length($0) - 8) in size) { if (n++) printf "\n"; print size[substr($0, 5, length($0) - 8)]; next }
+    { print }
+    END { if (n) printf "\n" }' | timeout -k 1 "$BD_TIMEOUT_S" jq -Rnr --argjson listed "${#files[@]}" --argjson drained "$drained" '
+    def ident: if . == null or . == "" then "missing"
+      elif type == "string" and test("\\A[A-Za-z0-9._-]{1,64}\\z") then . else "invalid" end;
+    reduce inputs as $l ({scanned: 0, bytes: 0, malformed: 0, pairs: {}, sessions: {}};
+      ($l | index(" ")) as $i
+      | (($l[$i:] | fromjson?) // null) as $e
+      | .scanned += 1 | .bytes += ($l[:$i] | tonumber)
+      | if ($e | type) != "object" then .malformed += 1 else
+          # Same fallback as the drainer: producer_id stands in for source_adapter.
+          ($e.source_adapter | if . == null or . == "" then $e.producer_id else . end | ident) as $adapter
+          | .pairs["\($adapter)/\($e.event_type | ident)"] += 1
+          | if ($e.session_id | type) == "string" and $e.session_id != "" then .sessions[$e.session_id] = 1 else . end
+        end)
+    | (.pairs | to_entries | sort_by([-.value, .key])) as $p
+    | "scanned=\(.scanned) bytes=\(.bytes) sessions=\(.sessions | length) pairs=\($p | length)"
+      + " top=\($p[:5] | map("\(.key):\(.value)") | join(",") | if . == "" then "-" else . end)"
+      + " malformed=\(.malformed) drained=\($drained + $listed - .scanned)"' 2>/dev/null)" || out="error=scan-failed"
+  printf '%s: backlog_breakdown %s unreadable=%s skipped=%s\n' "$NAME" "${out:-error=scan-failed}" "$unreadable" "$skipped" >&2
+}
+
 f=0; (( PENDING >= BACKLOG_MIN )) && f=1
 cond backlog_depth "$f" warn "$PENDING" "$BACKLOG_MIN" "events pending or inflight local->hub"
+# Now, not at the end of the run: the queue is draining and the calls below can take seconds.
+(( f )) && backlog_breakdown
 f=0; (( PENDING > 0 && OLDEST_AGE >= BACKLOG_AGE_S )) && f=1
 cond backlog_age "$f" warn "$OLDEST_AGE" "$BACKLOG_AGE_S" "age in seconds of the oldest pending or inflight event"
 f=0; (( FAILED >= 1 )) && f=1
