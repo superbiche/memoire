@@ -32,6 +32,21 @@ require_systemctl() {
   }
 }
 
+# The unit reads the store from here, and nothing else says which store it is:
+# without a value the service would open an empty SQLite file. Refuse before
+# anything is built, installed or restarted. The unit asks the service for the
+# same check (MEMOIRE_REQUIRE_ENV), so a file that changes later is caught too.
+DB_ENV="$HOME/.memoire/db.env"
+require_db_env() {
+  local value=""
+  [[ -r "$DB_ENV" ]] && value="$(sed -n 's/^[[:space:]]*MEMOIRE_DB=//p' "$DB_ENV" | tail -n 1 | tr -d "[:space:]\"'")"
+  [[ -n "$value" ]] || {
+    echo "$DB_ENV gives no value for MEMOIRE_DB: the service would not know its store." >&2
+    echo "For the SQLite file in ~/.memoire: (umask 077; echo MEMOIRE_DB=/data/memoire.db >> '$DB_ENV')" >&2
+    exit 1
+  }
+}
+
 install_unit() {
   install -D -m 0644 "$UNIT_SRC" "$UNIT_DST"
   systemctl --user daemon-reload
@@ -95,10 +110,12 @@ cmd="${1:-}"
 case "$cmd" in
   install)
     require_systemctl
+    require_db_env
     install_unit
     ;;
   start)
     require_systemctl
+    require_db_env
     ensure_image
     if [[ ! -f "$UNIT_DST" ]]; then
       install_unit
@@ -108,6 +125,7 @@ case "$cmd" in
     ;;
   rebuild)
     require_systemctl
+    require_db_env
     build_image
     install_unit
     systemctl --user restart "$SERVICE"

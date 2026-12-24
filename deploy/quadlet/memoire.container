@@ -14,8 +14,10 @@ Environment=MEMOIRE_HOME=/data
 # MEMOIRE_DB lives in db.env (0600), NOT here: it may point at a PostgreSQL
 # DSN, and an inline Environment= would both put the credential in the unit
 # file and be reverted on every install/rebuild. If db.env is absent the unit
-# fails to start instead of silently writing to the wrong store.
+# fails to start instead of silently writing to the wrong store; if it is there
+# without a value for MEMOIRE_DB, MEMOIRE_REQUIRE_ENV makes the service refuse.
 EnvironmentFile=%h/.memoire/db.env
+Environment=MEMOIRE_REQUIRE_ENV=MEMOIRE_DB
 Environment=MEMOIRE_SCHEMA_DIR=/app/schema
 
 [Service]

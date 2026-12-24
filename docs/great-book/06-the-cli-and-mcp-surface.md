@@ -379,6 +379,7 @@ The service reads its configuration from the environment, all of it optional:
 | `MEMOIRE_ADDR` | `127.0.0.1:37778` | listen address |
 | `MEMOIRE_BASE_URL` | `http://$MEMOIRE_ADDR` | the one knob every API consumer (hooks, MCP, injector) honors |
 | `MEMOIRE_DB` | `$MEMOIRE_HOME/memoire.db` | SQLite path, or a `postgres://` DSN |
+| `MEMOIRE_REQUIRE_ENV` | unset | comma-separated names a deployment cannot run without; one that is unset or empty stops the start instead of taking its default |
 | `MEMOIRE_SCHEMA_DIR` | auto | migration directory (the PostgreSQL twin is its sibling `schema-pg`) |
 | `MEMOIRE_REDACT` | `1` | defense-at-source redaction; `0` disables it |
 | `MEMOIRE_FAILED_TTL_DAYS` | `30` | how long failed queue files are kept; `0` disables the reap |

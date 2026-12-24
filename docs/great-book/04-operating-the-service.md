@@ -80,8 +80,11 @@ silently reverts. That is not hypothetical: on 2026-07-22 a routine rebuild
 flipped production from the PostgreSQL cluster back to the local SQLite file.
 The repair was the `EnvironmentFile` split plus a deliberate sharp edge — **if
 `db.env` is missing, the unit fails to start** rather than falling back to the
-default store. Failing to boot is a five-minute problem; writing to the wrong
-database for a week is not.
+default store. A `db.env` that is there but gives no value is the same fault, so
+the unit also names what it needs in `MEMOIRE_REQUIRE_ENV`, and the service
+refuses to start when one of those variables is empty; `scripts/quadlet.sh`
+refuses earlier, before it installs or restarts anything. Failing to boot is a
+five-minute problem; writing to the wrong database for a week is not.
 
 The listener is a second thing to be deliberate about. The unit binds all
 interfaces inside the container and publishes the port, which makes it reachable
