@@ -1341,6 +1341,129 @@ $(diff <(echo "$out") <(echo "$ref") | cut -c1-160 | head -4)"
 }
 
 # ============================================================================
+# T-active - a file written within --quiet-for: closed turns only
+# ============================================================================
+# sumcol OUT N: field N of the --summary line (1 files, 2 events, 3 failed,
+# 4 stopped, 5 lines_left).
+sumcol() { tail -n 1 "$1" | cut -f"$2"; }
+cursor_field() { jq -r ".$2" "$1"/cur/*.json 2>/dev/null | head -1; } # dir field
+t_active() {
+  local d f out ids off f0
+  f0=$FAILURES
+  # 1. Only an open turn (and a closed inner turn nested in it): nothing queued,
+  #    no cursor, every complete line counted as left; the partial last line not.
+  d="$(mkenv active-open)"; f="$d/ss/rollout-ao.jsonl"
+  { meta th-ao; started 1 tO; usermsg 2 "en cours — é"; started 3 tI; asst 4 "inner"; complete 5 tI; asst 6 "outer"; } > "$f"
+  printf '{"timestamp":"%s","type":"response_item","payload":{"type":"mess' "$(ts 7)" >> "$f"
+  runad "$d" --tail --summary --quiet-for 120 "$f" > "$d/o1" 2> "$d/e1"
+  [[ "$(qcount "$d")" == 0 ]] || fail "T-active: an open turn on an active file queued $(qcount "$d") items"
+  [[ "$(cursor_count "$d")" == 0 ]] || fail "T-active: an open turn on an active file wrote a cursor"
+  [[ "$(sumcol "$d/o1" 2)" == 0 && "$(sumcol "$d/o1" 5)" == 7 ]] \
+    || fail "T-active: open turn: want events 0 and lines_left 7 (the partial line not counted), got summary '$(tail -n 1 "$d/o1")': $(tail -3 "$d/e1")"
+  grep -q 'deferred_files=1 deferred_lines=7' "$d/e1" || fail "T-active: open turn: the done line must count the deferred lines: $(tail -1 "$d/e1")"
+  grep -q 'rollout-ao.jsonl: written within --quiet-for, read to its last closed turn: 7 lines deferred' "$d/e1" \
+    || fail "T-active: open turn: the per-file deferred line is missing: $(tail -3 "$d/e1")"
+  # Scan mode marks the same file active (find's own -newermt test).
+  runad "$d" --tail --scan --summary --quiet-for 120 --sessions-dir "$d/ss" --archived-sessions-dir "$d/noarch" > "$d/o1s" 2> "$d/e1s"
+  [[ "$(qcount "$d")" == 0 && "$(sumcol "$d/o1s" 5)" == 7 && "$(cursor_count "$d")" == 0 ]] \
+    || fail "T-active: open turn under --scan: want 0 items, no cursor, lines_left 7; got $(qcount "$d") items, summary '$(tail -n 1 "$d/o1s")'"
+  (( FAILURES == f0 )) && check "T-active: an active file with only an open turn queues nothing, keeps no cursor and reports its 7 complete lines as left"
+
+  f0=$FAILURES
+  # 2. Closed turns then an open one and a partial line; three runs while the
+  #    session works, then one once it is quiet. Every id exactly once, the same
+  #    set as a full pass over the final file.
+  d="$(mkenv active-run)"; f="$d/ss/rollout-ar.jsonl"
+  local sum=0 n1
+  { meta th-ar; started 1 tA; usermsg 2 "première — é"; asst 3 "réponse A"; complete 4 tA
+    started 5 tB; usermsg 6 "deuxième"; asst 7 "réponse B — début"; } > "$f"
+  local tc8; tc8="$(toolcall 8)"
+  printf '%s' "${tc8:0:20}" >> "$f"
+  runad "$d" --tail --summary --quiet-for 120 "$f" > "$d/o1" 2> "$d/e1"
+  ids="$(qids "$d" | LC_ALL=C sort | tr '\n' ' ')"
+  [[ "$ids" == "codex:th-ar:1 codex:th-ar:2 codex:th-ar:3 codex:th-ar:4 codex:th-ar:facts codex:th-ar:t4 " ]] \
+    || fail "T-active: run 1: want facts, records 1-4 and turn t4, got: $ids"
+  off="$(head -n 5 "$f" | wc -c)"
+  [[ "$(cursor_field "$d" line)" == 5 && "$(cursor_field "$d" offset)" == "$off" && "$(cursor_field "$d" open_turns | tr -d ' \n')" == "[]" ]] \
+    || fail "T-active: run 1: the cursor must sit at the closed-turn boundary (line 5, offset $off, no open turn): $(cat "$d"/cur/*.json)"
+  [[ "$(sumcol "$d/o1" 5)" == 3 ]] || fail "T-active: run 1: want lines_left 3 (records 5-7), got '$(tail -n 1 "$d/o1")'"
+  sum=$((sum + $(sumcol "$d/o1" 2)))
+  # A rerun with nothing closed since: nothing queued, the cursor where it was.
+  n1="$(qcount "$d")"
+  runad "$d" --tail --summary --quiet-for 120 "$f" > "$d/o1b" 2>/dev/null
+  [[ "$(qcount "$d")" == "$n1" && "$(sumcol "$d/o1b" 2)" == 0 && "$(sumcol "$d/o1b" 5)" == 3 && "$(cursor_field "$d" line)" == 5 ]] \
+    || fail "T-active: rerun: want nothing queued, lines_left 3, cursor at line 5; got summary '$(tail -n 1 "$d/o1b")'"
+  # The partial line completes, turn B closes, turn C opens.
+  { printf '%s\n' "${tc8:20}"; complete 9 tB; started 10 tC; asst 11 "réponse C — en cours"; } >> "$f"
+  runad "$d" --tail --summary --quiet-for 120 "$f" > "$d/o2" 2> "$d/e2"
+  ids="$(qids "$d" | LC_ALL=C sort | tr '\n' ' ')"
+  [[ "$ids" == "codex:th-ar:1 codex:th-ar:2 codex:th-ar:3 codex:th-ar:4 codex:th-ar:5 codex:th-ar:6 codex:th-ar:7 codex:th-ar:8 codex:th-ar:9 codex:th-ar:facts codex:th-ar:t4 codex:th-ar:t9 " ]] \
+    || fail "T-active: run 2: want records 5-9 and turn t9 added, got: $ids"
+  [[ "$(cursor_field "$d" line)" == 10 && "$(sumcol "$d/o2" 5)" == 2 ]] \
+    || fail "T-active: run 2: want the cursor at line 10 and lines_left 2, got line $(cursor_field "$d" line), summary '$(tail -n 1 "$d/o2")'"
+  turns "$d" | jq -e 'select(.id == "codex:th-ar:t9") | .x == "réponse B — début"' > /dev/null \
+    || fail "T-active: run 2: turn t9 lost its text: $(turns "$d" | jq -c 'select(.id == "codex:th-ar:t9")')"
+  sum=$((sum + $(sumcol "$d/o2" 2)))
+  # Quiet now: read to the last complete line, the open turn's records included.
+  touch_ago "$f" '10 minutes ago'
+  runad "$d" --tail --summary --quiet-for 120 "$f" > "$d/o3" 2> "$d/e3"
+  [[ "$(sumcol "$d/o3" 5)" == 0 ]] || fail "T-active: quiet run: want lines_left 0, got '$(tail -n 1 "$d/o3")'"
+  grep -q 'deferred_files=0 deferred_lines=0' "$d/e3" || fail "T-active: quiet run: nothing is deferred on a quiet file: $(tail -1 "$d/e3")"
+  sum=$((sum + $(sumcol "$d/o3" 2)))
+  out="$(qset "$d")"
+  [[ "$out" == "$(fullpass_set "$f")" ]] || fail "T-active: the active runs and the quiet run differ from a full pass:
+$(diff <(echo "$out" | jq -r .id) <(fullpass_set "$f" | jq -r .id) | head -6)"
+  [[ "$sum" == "$(qids "$d" | grep -c .)" ]] || fail "T-active: $sum events queued over the runs for $(qids "$d" | grep -c .) ids: duplicates"
+  (( FAILURES == f0 )) && check "T-active: closed turns captured while the session works, the open tail deferred and counted, every id once ($sum), the full-pass set once quiet"
+
+  f0=$FAILURES
+  # 3. Quiet files and --quiet-for 0: exactly the ungated capture.
+  d="$(mkenv active-quiet)"; f="$d/ss/rollout-aq.jsonl"
+  { meta th-aq; started 1 tQ; asst 2 "fin"; complete 3 tQ; started 4 tR; asst 5 "ouvert"; } > "$f"
+  touch_ago "$f" '10 minutes ago'
+  runad "$d" --tail --summary --quiet-for 120 "$f" > "$d/o1" 2> /dev/null
+  [[ "$(qset "$d")" == "$(fullpass_set "$f")" && "$(sumcol "$d/o1" 5)" == 0 && "$(cursor_field "$d" line)" == 6 ]] \
+    || fail "T-active: a quiet file must be read whole: summary '$(tail -n 1 "$d/o1")', cursor line $(cursor_field "$d" line)"
+  d="$(mkenv active-zero)"; f="$d/ss/rollout-az.jsonl"
+  { meta th-az; started 1 tZ; asst 2 "ouvert"; } > "$f"
+  touch_ago "$f" '1 second ago'
+  runad "$d" --tail --summary --quiet-for 0 "$f" > "$d/o1" 2> /dev/null
+  [[ "$(qset "$d")" == "$(fullpass_set "$f")" && "$(cursor_field "$d" line)" == 3 ]] \
+    || fail "T-active: --quiet-for 0 must read the file whole: summary '$(tail -n 1 "$d/o1")'"
+  (( FAILURES == f0 )) && check "T-active: a quiet file and --quiet-for 0 are read whole, as before"
+
+  # 4. The census fixture appended in pieces, each run within --quiet-for, then a
+  #    quiet run: the full-pass set, each id queued once, the cursor never back.
+  local src ref cuts i prev line pline
+  f0=$FAILURES
+  src="$CENSUS_FIXTURES/rollout-2026-05-01T09-00-00-census-alpha.jsonl"
+  ref="$(fullpass_set "$src")"
+  for cuts in "7 19 33" "1 2 3 4 5 6 8 12 13 40"; do
+    d="$(mkenv "active-eq-${cuts// /-}")"; f="$d/ss/rollout-aeq.jsonl"
+    : > "$f"; prev=0; sum=0; pline=0
+    for i in $cuts "$(wc -l < "$src")"; do
+      sed -n "$((prev + 1)),${i}p" "$src" >> "$f"
+      XE="MEMOIRE_CODEX_BATCH_RECORDS=6" runad "$d" --tail --summary --quiet-for 120 "$f" > "$d/o" 2>/dev/null
+      sum=$((sum + $(sumcol "$d/o" 2)))
+      line="$(cursor_field "$d" line)"; [[ "$line" =~ ^[0-9]+$ ]] || line=0
+      (( line >= pline )) || fail "T-active: census [$cuts]: the cursor went back ($pline -> $line)"
+      pline="$line"; prev="$i"
+    done
+    touch_ago "$f" '10 minutes ago'
+    XE="MEMOIRE_CODEX_BATCH_RECORDS=6" runad "$d" --tail --summary --quiet-for 120 "$f" > "$d/o" 2>/dev/null
+    sum=$((sum + $(sumcol "$d/o" 2)))
+    out="$(qset "$d")"
+    if [[ "$out" != "$ref" ]]; then
+      fail "T-active: census cut at [$cuts] differs from a full pass:
+$(diff <(echo "$out" | jq -r .id) <(echo "$ref" | jq -r .id) | head -6)"
+      return
+    fi
+    [[ "$sum" == "$(echo "$ref" | grep -c .)" ]] || { fail "T-active: census [$cuts]: $sum events queued for $(echo "$ref" | grep -c .) ids"; return; }
+  done
+  (( FAILURES == f0 )) && check "T-active: the census fixture appended in pieces under --quiet-for, then quiet, gives the full-pass set, each id queued once"
+}
+
+# ============================================================================
 # T-census - fixtures reproduce every record type; independent model
 # ============================================================================
 cat > "$WORK/expected.jq" <<'JQ'
@@ -1463,7 +1586,7 @@ t_census() {
 }
 
 # ---- run -----------------------------------------------------------------------------
-for t in identity cursor_identity capture time attrib inherit admit text utf8 turn_tail turn_stuck partial_id write_failure segment bound kill term order workdir jq_version redaction_key queue_signal stale_temp signal token_count metadata prov_collision equiv census; do
+for t in identity cursor_identity capture time attrib inherit admit text utf8 turn_tail turn_stuck partial_id write_failure segment bound kill term order workdir jq_version redaction_key queue_signal stale_temp signal token_count metadata prov_collision equiv active census; do
   want "$t" || want "${t%%_*}" || continue
   "t_$t"
 done
