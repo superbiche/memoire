@@ -77,17 +77,43 @@ if MEMOIRE_RUNS_REKEY_APPLY="" "$SCRIPT" --db="$DB" --apply >/dev/null 2>&1; the
 fi
 DECOY="$TMP/memoire-derive-decoy"
 printf '#!/usr/bin/env bash\nsleep 30\n' > "$DECOY" && chmod +x "$DECOY"
-"$DECOY" & DECOY_PID=$!
-if MEMOIRE_RUNS_REKEY_APPLY=yes "$SCRIPT" --db="$DB" --apply >/dev/null 2>&1; then
-  kill "$DECOY_PID" 2>/dev/null || true
-  fail "apply must refuse while a memoire-derive process is running"
-fi
+"$DECOY" >/dev/null 2>&1 & DECOY_PID=$!
+# expect_quiesce_refusal <what> <env args...>: run the script as an operator
+# would (a subprocess) and require the guard's own refusal, not just a failure.
+expect_quiesce_refusal() {
+  local what="$1" err rc=0
+  shift
+  err="$(env MEMOIRE_RUNS_REKEY_APPLY=yes "$@" "$SCRIPT" --db="$DB" --apply 2>&1 >/dev/null)" || rc=$?
+  if [[ "$rc" != 3 || "$err" != *"a memoire-derive process is running"* ]]; then
+    kill "$DECOY_PID" 2>/dev/null || true
+    fail "$what: apply must refuse while a memoire-derive process is running (rc=$rc): $err"
+  fi
+}
+expect_quiesce_refusal "plain apply"
+# The removed bypass variable must no longer disarm the guard.
+expect_quiesce_refusal "legacy env bypass" MEMOIRE_RUNS_REKEY_SKIP_QUIESCE=yes
+# Nor may the test seam be reached from the environment: functions exported
+# under the seam's name or as pgrep do not reach an executed script's guard.
+expect_quiesce_refusal "exported functions" \
+  'BASH_FUNC_live_derive_processes%%=() { return 1; }' 'BASH_FUNC_pgrep%%=() { return 1; }'
 kill "$DECOY_PID" 2>/dev/null || true
 wait "$DECOY_PID" 2>/dev/null || true
 [[ "$(snapshot)" == "$before" ]] || fail "refused applies mutated the database"
 
+# apply_unguarded runs the double-gated apply with the guard's process listing
+# replaced in-process, so a derive running on this host cannot fail the fixture.
+# Sourcing the script runs nothing; the redefinition dies with the subshell.
+apply_unguarded() (
+  # shellcheck source=/dev/null
+  source "$SCRIPT"
+  # shellcheck disable=SC2329  # called by main
+  live_derive_processes() { return 1; }
+  export MEMOIRE_RUNS_REKEY_APPLY=yes
+  main --db="$DB" --apply
+)
+
 # --- double-gated apply: exactly the resolvable rows -------------------------
-out="$(MEMOIRE_RUNS_REKEY_APPLY=yes MEMOIRE_RUNS_REKEY_SKIP_QUIESCE=yes "$SCRIPT" --db="$DB" --apply)"
+out="$(apply_unguarded)"
 grep -q "re-keyed runs:           3" <<<"$out" || fail "apply must re-key exactly 3: $out"
 grep -q "^OK$" <<<"$out" || fail "apply must end OK"
 
@@ -95,7 +121,7 @@ expected="drv_1:client-a-infra;drv_10:beta-project;drv_2:personal-infra;drv_3:al
 [[ "$(snapshot)" == "$expected" ]] || fail "post-apply state wrong: $(snapshot)"
 
 # --- idempotent --------------------------------------------------------------
-out="$(MEMOIRE_RUNS_REKEY_APPLY=yes MEMOIRE_RUNS_REKEY_SKIP_QUIESCE=yes "$SCRIPT" --db="$DB" --apply)"
+out="$(apply_unguarded)"
 grep -q "re-keyed runs:           0" <<<"$out" || fail "second apply must re-key 0"
 
 echo "rekey-derivation-runs-test: OK"

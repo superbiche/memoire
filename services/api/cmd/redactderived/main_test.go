@@ -60,11 +60,46 @@ func TestApplyRefusedWhileDeriveRuns(t *testing.T) {
 	}()
 
 	t.Setenv("MEMOIRE_REDACT_DERIVED_APPLY", "yes")
-	t.Setenv("MEMOIRE_REDACT_DERIVED_SKIP_QUIESCE", "")
+	// The legacy bypass variable must change nothing, with the real process
+	// check in place (the seam is not substituted here).
+	for _, legacy := range []string{"", "yes"} {
+		t.Setenv("MEMOIRE_REDACT_DERIVED_SKIP_QUIESCE", legacy)
+		var out, errBuf bytes.Buffer
+		err := run([]string{"--db", dbPath, "--redaction-key", keyPath, "--apply"}, &out, &errBuf)
+		if err == nil || !strings.Contains(err.Error(), "quiesce") {
+			t.Fatalf("legacy env %q: apply must refuse while a memoire-derive process runs, got: %v", legacy, err)
+		}
+		if out.Len() != 0 {
+			t.Fatalf("legacy env %q: a refused apply must not report a run, got: %s", legacy, out.String())
+		}
+	}
+}
+
+// skipQuiesceGuard substitutes the in-process guard seam for a hermetic
+// fixture; the environment cannot disarm the guard.
+func skipQuiesceGuard(t *testing.T) {
+	t.Helper()
+	prev := guardedProcessRunning
+	guardedProcessRunning = func() (string, []byte) { return "", nil }
+	t.Cleanup(func() { guardedProcessRunning = prev })
+}
+
+// TestEnvCannotBypassQuiesceGuard pins the removal of the env bypass: with
+// the legacy variable set and a guarded process alive, apply still refuses.
+func TestEnvCannotBypassQuiesceGuard(t *testing.T) {
+	dbPath, keyPath := fixture(t)
+	t.Setenv("MEMOIRE_REDACT_DERIVED_APPLY", "yes")
+	t.Setenv("MEMOIRE_REDACT_DERIVED_SKIP_QUIESCE", "yes")
+	prev := guardedProcessRunning
+	guardedProcessRunning = func() (string, []byte) { return "memoire-derive", []byte("4242 memoire-derive\n") }
+	t.Cleanup(func() { guardedProcessRunning = prev })
 	var out, errBuf bytes.Buffer
 	err := run([]string{"--db", dbPath, "--redaction-key", keyPath, "--apply"}, &out, &errBuf)
 	if err == nil || !strings.Contains(err.Error(), "quiesce") {
-		t.Fatalf("apply must refuse while a memoire-derive process runs, got: %v", err)
+		t.Fatalf("legacy env var must not disarm the guard, got: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "4242 memoire-derive") {
+		t.Fatalf("the refusal must list the live process on stderr, got: %s", errBuf.String())
 	}
 }
 
@@ -97,7 +132,7 @@ func TestDryRunMessageAndReportFile(t *testing.T) {
 func TestGatedApplyRunsOnFixture(t *testing.T) {
 	dbPath, keyPath := fixture(t)
 	t.Setenv("MEMOIRE_REDACT_DERIVED_APPLY", "yes")
-	t.Setenv("MEMOIRE_REDACT_DERIVED_SKIP_QUIESCE", "yes")
+	skipQuiesceGuard(t)
 	var out, errBuf bytes.Buffer
 	if err := run([]string{"--db", dbPath, "--redaction-key", keyPath, "--apply"}, &out, &errBuf); err != nil {
 		t.Fatal(err)
