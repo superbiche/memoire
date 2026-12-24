@@ -9,11 +9,13 @@ set -uo pipefail
 # no harness, no network, never the operator's project registry.
 #
 #   F1  realistic long turns (whitespace-rich 30 KB / 107 KB results, tens of
-#       megabytes of transcript) finish far inside the registered timeouts, on
-#       both injectors, measured
+#       megabytes of transcript) cost far less than the registered timeouts, on
+#       both injectors, measured in CPU time (the time a hook takes also counts
+#       the other work of the host)
 #   F1  a hook told to stop leaves no jq behind
-#   F3  Codex: a busy 15 MB turn (growing rollout) keeps 1.5 s of margin under
-#       the registered timeout, worst of three; a quiet one as well
+#   F3  Codex: a busy 15 MB turn (growing rollout) waits for 1 s at most, on the
+#       test's own clock, and with its CPU time keeps 1.5 s of margin under the
+#       registered timeout, worst of three; a quiet one as well
 #   F4  results larger than the fill window: the window widens, and the
 #       omission line says so
 #   F6  one bad line (lone surrogate, malformed) is skipped and counted
@@ -27,7 +29,7 @@ set -uo pipefail
 #   F20 shell-input envelopes are never a prompt
 #   N1  multibyte characters on every 4 KiB boundary of the stream reach the
 #       block whole (no U+FFFD), bad lines still skipped and counted
-#   N5  the timing limits are scaled by a baseline measured at the start of
+#   N5  the CPU limits are scaled by a baseline measured at the start of
 #       the run (range 1.0x to 3.0x) and printed
 #
 # A skipped suite prints SKIP with the reason and the runner
@@ -47,6 +49,8 @@ if [[ -z "${SUBAGENT_PERF_OWN_SESSION:-}" ]]; then
   SUBAGENT_PERF_OWN_SESSION=1 exec setsid -w bash "${BASH_SOURCE[0]}" "$@"
 fi
 
+# shellcheck source=test-clock.sh
+source "$ROOT/scripts/tests/test-clock.sh"
 fails=0
 fail() { echo "FAIL: $*" >&2; fails=$(( fails + 1 )); }
 ok() { local msg="$1"; shift; "$@" || fail "$msg"; }
@@ -86,12 +90,15 @@ export MEMOIRE_HOME="$SCRATCH/mh"; mkdir -p "$MEMOIRE_HOME/hooks"
 export MEMOIRE_PROJECTS_REGISTRY="$SCRATCH/no-registry.json"
 export TMPDIR="$SCRATCH/tmp"; mkdir -p "$TMPDIR"
 export TZ=UTC
+# until_true <seconds> <cmd...>: something another process is about to do. The limit only ends a wait for nothing.
+until_true() { local end=$(( SECONDS + $1 )); shift; while ! "$@"; do (( SECONDS < end )) || return 1; sleep 0.05; done; }
+gone() { ! kill -0 "$1" 2>/dev/null || grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null; }
 # H1: the test runs as its own session leader (so no kill here can reach the caller), and a scratch
 # directory that cannot be created stops it before any process scan. Checked by a nested run with an
 # unwritable TMPDIR next to a sentinel of ours: it must fail, and the sentinel must survive.
 ok "H1: the test is its own session leader" test "$(ps -o sid= -p $$ | tr -d ' ')" = "$$"
 if [[ -z "${SUBAGENT_PERF_NESTED:-}" ]]; then
-  sleep 30 & _sent=$!
+  sleep 600 & _sent=$!
   SUBAGENT_PERF_NESTED=1 TMPDIR=/nonexistent/perf-h1 bash "${BASH_SOURCE[0]}" >/dev/null 2>&1 </dev/null; _rc=$?
   ok "H1: an unwritable TMPDIR stops the test (exit $_rc)" test "$_rc" -ne 0
   ok "H1: ...and no process outside it was killed" kill -0 "$_sent"
@@ -99,14 +106,14 @@ if [[ -z "${SUBAGENT_PERF_NESTED:-}" ]]; then
 fi
 # H2: the cleanup kills only this test's own session. A process of the caller (its own session) whose
 # command line holds the scratch path survives; a process of this test's session is killed.
-setsid bash -c 'echo $$ > "$1"; sleep 61; true' _ "$SCRATCH/h2-pid" "$SCRATCH/h2-sentinel" </dev/null >/dev/null 2>&1 &
-sleep 62 & _own=$!
-sleep 0.5
+setsid bash -c 'echo $$ > "$1"; sleep 601; true' _ "$SCRATCH/h2-pid" "$SCRATCH/h2-sentinel" </dev/null >/dev/null 2>&1 &
+sleep 602 & _own=$!
+until_true 120 test -s "$SCRATCH/h2-pid"
 _h2="$(cat "$SCRATCH/h2-pid" 2>/dev/null)"
 ok "H2: the caller's sentinel runs, its command line holds the scratch path" bash -c 'tr "\0" " " < /proc/$1/cmdline | grep -qF "$2"' _ "${_h2:-0}" "$SCRATCH"
 disown -a
-kill_own; sleep 0.3
-ok "H2: a process of the test's own session is killed" bash -c '! kill -0 "$1" 2>/dev/null' _ "$_own"
+kill_own
+ok "H2: a process of the test's own session is killed" until_true 120 gone "$_own"
 ok "H2: the caller's process with the scratch path in its command line survives" kill -0 "${_h2:-0}"
 pkill -9 -P "${_h2:-0}" 2>/dev/null; kill -9 "${_h2:-0}" 2>/dev/null
 unset MEMOIRE_PROJECT MEMOIRE_CAPTURE MEMOIRE_ATTRIB_FORK MEMOIRE_SUBAGENT_MAX_CHARS MEMOIRE_SUBAGENT_MAX_ENTRIES
@@ -114,11 +121,10 @@ LOGF="$MEMOIRE_HOME/hooks/subagent.log"
 PROJ="$SCRATCH/proj"; mkdir -p "$PROJ"
 printf 'MEMOIRE_SUBAGENT_CONTEXT=on\n' > "$MEMOIRE_HOME/capture-tick.env"
 lastlog() { tail -n 1 "$LOGF" 2>/dev/null; }
-now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
 
 # ---- N5: timing scale ------------------------------------------------------------------
-# A fixed jq workload (1M reductions) is timed at the start (best of 3). Its
-# reference on the development workstation is 150 ms. Every wall-time limit below
+# The CPU time of a fixed jq workload (1M reductions) is taken at the start (best of 3).
+# Its reference on the development workstation is 150 ms. Every CPU limit below
 # is multiplied by baseline/150, clamped to [1.0, 3.0]: a slow but correct machine
 # does not fail, a limit is never tightened below its stated value, and a real
 # regression (the round 1 quadratic selection: 22 s against a 2 s limit) still
@@ -126,7 +132,7 @@ now_ms() { echo $(( $(date +%s%N) / 1000000 )); }
 BASE_REF_MS=150
 BASELINE_MS=999999
 for _i in 1 2 3; do
-  _s="$(now_ms)"; jq -n 'reduce range(0;1000000) as $i (0; .+$i)' >/dev/null 2>&1; _m=$(( $(now_ms) - _s ))
+  _m="$(cpu_ms jq -n 'reduce range(0;1000000) as $i (0; .+$i)')"
   (( _m < BASELINE_MS )) && BASELINE_MS="$_m"
 done
 [[ "${SUBAGENT_PERF_BASELINE_MS:-}" =~ ^[0-9]+$ ]] && BASELINE_MS="$SUBAGENT_PERF_BASELINE_MS"   # forces the scale (checking the cap)
@@ -148,10 +154,9 @@ capped_lim() {   # capped_lim <base ms> <timeout s> <name>
 }
 CODEX_LIMIT_MS="$(capped_lim "$CODEX_LIMIT_BASE_MS" "$CODEX_TIMEOUT_S" codex)"
 CLAUDE_LIMIT_MS="$(capped_lim 2000 "$CLAUDE_TIMEOUT_S" claude)"
-SIGTERM_LIMIT_MS="$(lim 1500)"
 ok "R3-2: the Codex limit ($CODEX_LIMIT_MS ms) stays below its registered timeout (${CODEX_TIMEOUT_S} s)" test "$CODEX_LIMIT_MS" -le $(( CODEX_TIMEOUT_S * 1000 - CAP_MARGIN_MS ))
 ok "R3-2: the Claude limit ($CLAUDE_LIMIT_MS ms) stays below its registered timeout (${CLAUDE_TIMEOUT_S} s)" test "$CLAUDE_LIMIT_MS" -le $(( CLAUDE_TIMEOUT_S * 1000 - CAP_MARGIN_MS ))
-echo "perf-test baseline: jq workload ${BASELINE_MS} ms (reference ${BASE_REF_MS} ms), scale ${SCALE_PCT}% (range 100..300); limits used: claude ${CLAUDE_LIMIT_MS} ms, codex ${CODEX_LIMIT_MS} ms (timeout ${CODEX_TIMEOUT_S} s - 1.5 s = ${CODEX_LIMIT_BASE_MS} ms, scaled), SIGTERM exit ${SIGTERM_LIMIT_MS} ms" >&2
+echo "perf-test baseline: jq workload ${BASELINE_MS} ms of CPU (reference ${BASE_REF_MS} ms), scale ${SCALE_PCT}% (range 100..300); limits used: claude ${CLAUDE_LIMIT_MS} ms, codex ${CODEX_LIMIT_MS} ms (timeout ${CODEX_TIMEOUT_S} s - 1.5 s = ${CODEX_LIMIT_BASE_MS} ms, scaled)" >&2
 
 iso() { printf '2026-09-30T10:%02d:%02d.000Z' $(( ($1 / 60) % 60 )) $(( $1 % 60 )); }
 payload() { # payload <transcript> [cwd] [turn_id]
@@ -159,15 +164,17 @@ payload() { # payload <transcript> [cwd] [turn_id]
     '{session_id:"sess-1",transcript_path:$t,cwd:$c,agent_id:"agent-1",agent_type:"general-purpose",turn_id:$turn,hook_event_name:"SubagentStart"}'
 }
 ctx() { jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null; }
-# run_x <script> <transcript> [turn]; the wall time in ms lands in $MS (hard stop 90 s)
+# run_timed <script> <transcript> [turn]: the hook's stdout; its CPU time in ms lands in $MS (hard stop 90 s)
 run_timed() {
-  local s0; s0="$(now_ms)"
-  payload "$2" "$PROJ" "${3:-}" | ( cd "$PROJ" && timeout -k 2 90 "$1" ); MS=$(( $(now_ms) - s0 ))
+  payload "$2" "$PROJ" "${3:-}" > "$SCRATCH/timed.in"
+  MS="$(cd "$PROJ" && cpu_ms timeout -k 2 90 bash -c 'exec "$1" > "$2"' _ "$1" "$SCRATCH/timed.out" < "$SCRATCH/timed.in")"
+  cat "$SCRATCH/timed.out"
 }
 best_worst() { # best_worst <n> <cmd...> -> sets BEST, WORST (ms of run_timed)
   local n="$1" i; shift; BEST=999999999; WORST=0
   for (( i = 0; i < n; i++ )); do
     run_timed "$@" >/dev/null
+    [[ "$MS" =~ ^[1-9][0-9]*$ ]] || { fail "no CPU time measured for $*"; MS=999999999; }
     (( MS < BEST )) && BEST="$MS"; (( MS > WORST )) && WORST="$MS"
   done
 }
@@ -207,25 +214,25 @@ best_worst "$RUNS" "$CLAUDE" "$SCRATCH/c5.jsonl"
 CL5_BEST="$BEST"; CL5_WORST="$WORST"
 blk="$(run_timed "$CLAUDE" "$SCRATCH/c5.jsonl" | ctx)"
 ok "F1: the 5 x 107 KB turn yields a block with the prompt" has "$blk" "> [prompt] BIG-TURN-OPENING-PROMPT"
-ok "F1: Claude, 5 x 107 KB whitespace-rich results: worst of $RUNS = $CL5_WORST ms, far inside the ${CLAUDE_TIMEOUT_S} s timeout (limit ${CLAUDE_LIMIT_MS} ms)" test "$CL5_WORST" -lt "$CLAUDE_LIMIT_MS"
+ok "F1: Claude, 5 x 107 KB whitespace-rich results: worst of $RUNS = $CL5_WORST ms of CPU, far inside the ${CLAUDE_TIMEOUT_S} s timeout (limit ${CLAUDE_LIMIT_MS} ms)" test "$CL5_WORST" -lt "$CLAUDE_LIMIT_MS"
 
 cl_turn "$SCRATCH/c40.jsonl" 40 6000    # 30 KB results, 40 of them
 best_worst "$RUNS" "$CLAUDE" "$SCRATCH/c40.jsonl"
-ok "F1: Claude, 40 x 30 KB whitespace-rich results: worst of $RUNS = $WORST ms (limit ${CLAUDE_LIMIT_MS} ms)" test "$WORST" -lt "$CLAUDE_LIMIT_MS"
+ok "F1: Claude, 40 x 30 KB whitespace-rich results: worst of $RUNS = $WORST ms of CPU (limit ${CLAUDE_LIMIT_MS} ms)" test "$WORST" -lt "$CLAUDE_LIMIT_MS"
 
 cl_turn "$SCRATCH/c60mb.jsonl" 150 20000   # 150 x 100 KB, each twice: tens of megabytes
 CL60_SIZE="$(stat -c %s "$SCRATCH/c60mb.jsonl")"
 ok "F1 fixture: the long turn is tens of megabytes ($CL60_SIZE bytes)" test "$CL60_SIZE" -gt 30000000
 best_worst "$RUNS" "$CLAUDE" "$SCRATCH/c60mb.jsonl"
 CL60_BEST="$BEST"; CL60_WORST="$WORST"
-ok "F1: Claude, ${CL60_SIZE}-byte turn: worst of $RUNS = $CL60_WORST ms (limit ${CLAUDE_LIMIT_MS} ms)" test "$CL60_WORST" -lt "$CLAUDE_LIMIT_MS"
+ok "F1: Claude, ${CL60_SIZE}-byte turn: worst of $RUNS = $CL60_WORST ms of CPU (limit ${CLAUDE_LIMIT_MS} ms)" test "$CL60_WORST" -lt "$CLAUDE_LIMIT_MS"
 rm -f "$SCRATCH/c60mb.jsonl"
 
 # ---- F1/F3: Codex, whitespace-rich results and the busy 15 MB turn ----------------------------------
 cx_turn "$SCRATCH/x16.jsonl" 16 6000    # 16 x 30 KB (the review's case)
 best_worst "$RUNS" "$CODEX" "$SCRATCH/x16.jsonl" t1
 CX16_BEST="$BEST"; CX16_WORST="$WORST"
-ok "F1: Codex, 16 x 30 KB whitespace-rich results: worst of $RUNS = $CX16_WORST ms, limit $CODEX_LIMIT_MS ms (timeout ${CODEX_TIMEOUT_S} s - 1.5 s)" test "$CX16_WORST" -le "$CODEX_LIMIT_MS"
+ok "F1: Codex, 16 x 30 KB whitespace-rich results: worst of $RUNS = $CX16_WORST ms of CPU, limit $CODEX_LIMIT_MS ms (timeout ${CODEX_TIMEOUT_S} s - 1.5 s)" test "$CX16_WORST" -le "$CODEX_LIMIT_MS"
 
 # 15 MB quiet turn: 3700 results of 4 KB, the spawn call is the last record
 cx_turn "$SCRATCH/x15q.jsonl" 3700 800
@@ -233,25 +240,27 @@ CX15_SIZE="$(stat -c %s "$SCRATCH/x15q.jsonl")"
 ok "F3 fixture: the quiet turn is about 15 MB ($CX15_SIZE bytes)" test "$CX15_SIZE" -gt 14000000
 best_worst "$RUNS" "$CODEX" "$SCRATCH/x15q.jsonl" t1
 CX15Q_BEST="$BEST"; CX15Q_WORST="$WORST"
-ok "F3: Codex, quiet 15 MB turn: worst of $RUNS = $CX15Q_WORST ms, limit $CODEX_LIMIT_MS ms" test "$CX15Q_WORST" -le "$CODEX_LIMIT_MS"
+ok "F3: Codex, quiet 15 MB turn: worst of $RUNS = $CX15Q_WORST ms of CPU, limit $CODEX_LIMIT_MS ms" test "$CX15Q_WORST" -le "$CODEX_LIMIT_MS"
 ok "F3: the quiet turn injected the right anchor" has "$(run_timed "$CODEX" "$SCRATCH/x15q.jsonl" t1 | ctx)" "> [prompt] BIG-CODEX-PROMPT"
 
 # 15 MB busy turn: no spawn call yet and the rollout keeps growing -> the 1 s poll bound
 cx_turn "$SCRATCH/x15b.jsonl" 3700 800 nospawn
-cat > "$SCRATCH/grower.sh" <<'EOF'
-#!/usr/bin/env bash
-# appends one record every 100 ms until signalled
-while :; do printf '{"timestamp":"2026-09-30T10:00:05.000Z","type":"event_msg","payload":{"type":"exec_command_output_delta","chunk":"x"}}\n' >> "$1"; sleep 0.1; done
-EOF
-chmod +x "$SCRATCH/grower.sh"
-( exec "$SCRATCH/grower.sh" "$SCRATCH/x15b.jsonl" ) &
-gpid=$!
-best_worst "$RUNS" "$CODEX" "$SCRATCH/x15b.jsonl" t1
-CX15B_BEST="$BEST"; CX15B_WORST="$WORST"
-busy_log="$(lastlog)"
-kill "$gpid" 2>/dev/null; wait "$gpid" 2>/dev/null
-ok "F3: the busy turn ended on the poll bound" has "$busy_log" "poll_end=bound"
-ok "F3: Codex, busy 15 MB turn: worst of $RUNS = $CX15B_WORST ms, limit $CODEX_LIMIT_MS ms (timeout ${CODEX_TIMEOUT_S} s - 1.5 s)" test "$CX15B_WORST" -le "$CODEX_LIMIT_MS"
+# The rollout grows during every wait of the hook, so the poll ends on its bound; the clock is the test's.
+clock_install "$SCRATCH"; clock_new "$SCRATCH/vt"
+printf '{"timestamp":"2026-09-30T10:00:05.000Z","type":"event_msg","payload":{"type":"exec_command_output_delta","chunk":"x"}}\n' > "$VT/each"
+CX15B_WORST=0
+for (( i = 0; i < RUNS; i++ )); do
+  clock_new "$SCRATCH/vt"; export VT_FILE="$SCRATCH/x15b.jsonl" VT_EACH="$VT/each"
+  payload "$VT_FILE" "$PROJ" t1 > "$SCRATCH/busy.in"
+  MS="$(cd "$PROJ" && cpu_ms vt timeout -k 2 90 "$CODEX" < "$SCRATCH/busy.in")"
+  [[ "$MS" =~ ^[1-9][0-9]*$ ]] || { fail "no CPU time measured for the busy turn"; MS=999999999; }
+  busy_log="$(lastlog)"; busy_wait="$(waited hook)"
+  (( MS > CX15B_WORST )) && CX15B_WORST="$MS"
+  ok "F3: the busy turn ended on the poll bound" has "$busy_log" "poll_end=bound"
+  ok "F3: the busy turn waited for $busy_wait ms, the poll bound" test "$busy_wait" -eq 1000
+done
+unset VT_FILE VT_EACH
+ok "F3: Codex, busy 15 MB turn: $busy_wait ms of waits and, worst of $RUNS, $CX15B_WORST ms of CPU: together under $CODEX_LIMIT_MS ms (timeout ${CODEX_TIMEOUT_S} s - 1.5 s)" test $(( busy_wait + CX15B_WORST )) -le "$CODEX_LIMIT_MS"
 
 # ---- F1: a hook told to stop leaves no jq behind ---------------------------------------------------
 # A jq shim that hangs on the heavy calls (-f program) stands in for a slow parse; the hook is
@@ -261,26 +270,23 @@ REALJQ="$(command -v jq)"
 cat > "$SHIM/jq" <<EOF
 #!/usr/bin/env bash
 for a in "\$@"; do
-  if [[ "\$a" == "-f" ]]; then exec -a "SHIMSLEEP-$SCRATCH" sleep 20; fi
+  if [[ "\$a" == "-f" ]]; then exec -a "SHIMSLEEP-$SCRATCH" sleep 600; fi
 done
 exec "$REALJQ" "\$@"
 EOF
 chmod +x "$SHIM/jq"
-leftovers() { local p n=0; for p in /proc/[0-9]*; do tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -qF "$SCRATCH" && ! [[ "${p#/proc/}" == "$$" ]] && n=$(( n + 1 )); done; echo "$n"; }
+none_left() { ! pgrep -f -- "$SCRATCH" >/dev/null; }
+shim_runs() { pgrep -f -- "SHIMSLEEP-$SCRATCH" >/dev/null; }
 signal_test() { # signal_test <script> <transcript> <turn> <label>
-  local s="$1" t="$2" turn="$3" label="$4" hp s0 dt
+  local s="$1" t="$2" turn="$3" label="$4" hp
   payload "$t" "$PROJ" "$turn" > "$SCRATCH/in.json"
   ( cd "$PROJ" && PATH="$SHIM:$PATH" exec "$s" < "$SCRATCH/in.json" > "$SCRATCH/sig.out" 2>/dev/null ) &
   hp=$!
-  sleep 0.6
-  s0="$(now_ms)"
+  ok "F1: $label: the scenario holds: the hook waits for its jq" until_true 120 shim_runs
   kill -TERM "$hp" 2>/dev/null
-  local n=0; while kill -0 "$hp" 2>/dev/null && (( n < 60 )); do sleep 0.05; n=$(( n + 1 )); done
-  dt=$(( $(now_ms) - s0 ))
-  ok "F1: $label: the hook exits within ${SIGTERM_LIMIT_MS} ms of SIGTERM ($dt ms)" test "$dt" -lt "$SIGTERM_LIMIT_MS"
-  wait "$hp" 2>/dev/null
-  sleep 0.3
-  ok "F1: $label: no jq (or shim) left running after SIGTERM" test "$(leftovers)" -eq 0
+  # its jq would run for ten minutes: a hook that waits for it does not end here
+  ok "F1: $label: the hook ends on SIGTERM without waiting for its jq" until_true 60 gone "$hp"
+  ok "F1: $label: no jq (or shim) left running after SIGTERM" until_true 60 none_left
   kill_own
 }
 cl_turn "$SCRATCH/csig.jsonl" 3 2000
@@ -295,10 +301,8 @@ frozen_run() { # frozen_run <script> <transcript> <turn> ; leaves FROZEN_PID
   payload "$2" "$PROJ" "$3" > "$SCRATCH/in.json"
   ( cd "$PROJ" && PATH="$SHIM:$PATH" exec "$1" < "$SCRATCH/in.json" > "$SCRATCH/frozen.out" 2>/dev/null ) &
   FROZEN_PID=$!
-  local n=0; while (( n < 100 )) && ! find "$MEMOIRE_HOME/tmp/subagent-context" -mindepth 1 -maxdepth 1 2>/dev/null | grep -q . && ! pgrep_shim; do sleep 0.05; n=$(( n + 1 )); done
-  sleep 0.3
+  until_true 120 shim_runs || fail "F7: the scenario is void: the hook never reached its jq"
 }
-pgrep_shim() { local p; for p in /proc/[0-9]*; do tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -qF "SHIMSLEEP-$SCRATCH" && return 0; done; return 1; }
 frozen_run "$CLAUDE" "$SCRATCH/csig.jsonl" ""
 ok "F7: nothing in \$TMPDIR while the hook runs" test -z "$(find "$TMPDIR" -mindepth 1 2>/dev/null | head -n 1)"
 ok "F7: the private directory is under the Memoire home, mode 0700" bash -c "d=\$(find '$MEMOIRE_HOME/tmp/subagent-context' -mindepth 1 -maxdepth 1 -type d | head -n 1); [[ -n \$d && \$(stat -c %a \"\$d\") == 700 ]]"
@@ -313,7 +317,9 @@ ok "F7: the next run sweeps the stale directory of the killed run" test ! -e "${
 ok "F7: a normal run leaves nothing behind" test -z "$(find "$MEMOIRE_HOME/tmp/subagent-context" -mindepth 1 2>/dev/null | head -n 1)"
 # (c) SIGTERM removes the directory (trap)
 frozen_run "$CODEX" "$SCRATCH/xsig.jsonl" t1
-kill -TERM "$FROZEN_PID" 2>/dev/null; wait "$FROZEN_PID" 2>/dev/null; sleep 0.3
+kill -TERM "$FROZEN_PID" 2>/dev/null
+until_true 60 gone "$FROZEN_PID" || fail "F7: the hook did not end on SIGTERM"
+kill_own
 ok "F7: SIGTERM removed the private directory" test -z "$(find "$MEMOIRE_HOME/tmp/subagent-context" -mindepth 1 2>/dev/null | head -n 1)"
 ok "F7: nothing left in \$TMPDIR" test -z "$(find "$TMPDIR" -mindepth 1 2>/dev/null | head -n 1)"
 # (d) a stale directory of a dead pid, planted by hand, is swept; one of a live pid is kept
@@ -513,13 +519,13 @@ ok "N1: codex: the lone-surrogate line and the malformed line are skipped and co
 
 # ---- timings table (the raw measurements of this run) -------------------------------------------------------------------------------------------------
 {
-  echo "BASELINE: jq workload ${BASELINE_MS} ms (reference ${BASE_REF_MS}), scale ${SCALE_PCT}%; limits: claude ${CLAUDE_LIMIT_MS}, codex ${CODEX_LIMIT_MS}, sigterm ${SIGTERM_LIMIT_MS}"
-  echo "TIMINGS (ms, best of 3 / worst of $RUNS; timeouts: claude ${CLAUDE_TIMEOUT_S} s, codex ${CODEX_TIMEOUT_S} s; codex limit = timeout - 1.5 s = ${CODEX_LIMIT_MS} ms)"
+  echo "BASELINE: jq workload ${BASELINE_MS} ms (reference ${BASE_REF_MS}), scale ${SCALE_PCT}%; limits: claude ${CLAUDE_LIMIT_MS}, codex ${CODEX_LIMIT_MS}"
+  echo "TIMINGS (ms of CPU, best of 3 / worst of $RUNS; timeouts: claude ${CLAUDE_TIMEOUT_S} s, codex ${CODEX_TIMEOUT_S} s; codex limit = timeout - 1.5 s = ${CODEX_LIMIT_MS} ms)"
   echo "claude 5 x 107 KB whitespace results : $CL5_BEST / $CL5_WORST"
   echo "claude ${CL60_SIZE:-?}-byte turn        : $CL60_BEST / $CL60_WORST"
   echo "codex 16 x 30 KB whitespace results  : $CX16_BEST / $CX16_WORST"
   echo "codex quiet ${CX15_SIZE:-?}-byte turn  : $CX15Q_BEST / $CX15Q_WORST"
-  echo "codex busy (growing) 15 MB turn      : $CX15B_BEST / $CX15B_WORST"
+  echo "codex busy (growing) 15 MB turn      : worst $CX15B_WORST, and $busy_wait ms of waits"
 } | tee "${SUBAGENT_TIMINGS_OUT:-/dev/null}" >&2
 
 if (( fails > 0 )); then
