@@ -15,7 +15,8 @@ set -uo pipefail
 #   tick_codex files=N events=N failed_files=N stopped=0|1 lines_left=N rc=R
 #              [timed_out=1] [rescans=N] [stop="..."] [fail="..."]
 # files, events, failed_files, stopped and lines_left are the adapter's
-# summary; rc is the adapter's exit code (124: the bound expired and TERM
+# summary (lines_left includes the lines deferred on rollouts still being
+# written); rc is the adapter's exit code (124: the bound expired and TERM
 # ended it; 137: it ignored TERM and was killed KILL_S seconds later);
 # rescans=N counts the files whose cursor the adapter rejected and read again
 # from line 0 (absent when none);
@@ -45,7 +46,9 @@ set -uo pipefail
 #   MEMOIRE_CODEX_TICK_KILL_S      default 10   - delay between TERM and KILL
 #   MEMOIRE_CODEX_SESSIONS_DIR     default ~/.codex/sessions
 #   MEMOIRE_CODEX_ARCHIVED_SESSIONS_DIR  default ~/.codex/archived_sessions
-#   MEMOIRE_TICK_QUIET_S           default 120     - skip files touched more recently
+#   MEMOIRE_TICK_QUIET_S           default 120     - files touched more recently are read
+#                                  to their last closed turn only (the rest
+#                                  counts in lines_left)
 #   MEMOIRE_TICK_SINCE_S           default 172800  - 48h scan bound
 #   MEMOIRE_CAPTURE_CODEX_BIN      adapter path override
 # The systemd unit reads the same optional EnvironmentFile as the Claude tick

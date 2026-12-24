@@ -266,7 +266,19 @@ a kill or a time bound loses at most one batch. The cursor identity is the
 Claude transcript rule (see [Capture cursors](#capture-cursors)) plus the line
 start check; a rollout archived to `archived_sessions/` (or moved back) adopts
 the cursor of its old path. A tick line ending in `rescans=N` counts the
-rollouts whose cursor was rejected and read again from line 0. Test:
+rollouts whose cursor was rejected and read again from line 0.
+With `--quiet-for SEC` (the tick passes `MEMOIRE_TICK_QUIET_S`), a rollout
+written within the last SEC seconds is a session still at work: it is read up
+to the end of its last closed turn (the last `task_complete` or `turn_aborted`
+that leaves no turn open) and no further, so a session that never goes quiet
+still has its finished turns captured at every tick. The open turn, any record
+after the last closed turn and a partial last line wait for a later run; the
+cursor is written at the boundary only, and with no closed turn past the
+cursor nothing is queued and the cursor is not touched. Those complete lines
+count in the summary's `lines_left` (so the tick's `lines_left=` shows a
+deferred backlog instead of 0) and in `deferred_files=` / `deferred_lines=` on
+the adapter's last log line. Once the file has been quiet for SEC seconds it is
+read to its last complete line as before. Test:
 `make codex-rollout-capture-test`.
 
 OpenCode capture (native store reader):
@@ -560,6 +572,12 @@ logs one line per tick to `~/.memoire/log/capture-codex-tick.log`, exit 0 always
 ```
 2026-09-29T12:10:07+02:00 tick_codex files=3 events=1288 failed_files=0 stopped=1 lines_left=52310 rc=0 stop="rollout-2026-09-01T10-00-00-....jsonl: bound reached at line 84689, 52310 lines left"
 ```
+
+`lines_left` also counts the lines of rollouts still being written (within
+`MEMOIRE_TICK_QUIET_S`) past their last closed turn: they are captured once the
+next turn closes or the session goes quiet. Without the per-turn Codex trigger
+(`MEMOIRE_HOOK_CAPTURE`, off by default, below), this tick is what captures a
+continuously active Codex session, one closed turn boundary per tick.
 
 `stopped=1` means the adapter reached its time bound at a batch boundary, wrote
 its cursors and will resume at the same file (oldest change first) on the next
