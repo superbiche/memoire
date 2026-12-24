@@ -50,7 +50,8 @@ Isolation: run against disposable state only. Never use the default `MEMOIRE_HOM
 production database or API as a verification target. A non-empty `MEMOIRE_DB` overrides the home-derived database:
 pin it to the disposable database or remove it. Go tests bind `MEMOIRE_HOME=t.TempDir()` and `MEMOIRE_SCHEMA_DIR`
 through `t.Setenv` (pattern: `setupCLIEnv` in `services/api/cmd/derive/main_test.go`). For HTTP smoke checks, the
-server itself must use disposable state; set `MEMOIRE_BASE` and `MEMOIRE_TOKEN_FILE` to that server.
+server itself must use disposable state; set `MEMOIRE_BASE_URL` (it wins over the older `MEMOIRE_BASE`) and
+`MEMOIRE_TOKEN_FILE` to that server.
 `tests/e2e/standalone-sqlite-smoke.sh` shows a scrubbed environment and a disposable home.
 
 For doc-only changes:

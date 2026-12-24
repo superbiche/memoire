@@ -475,6 +475,8 @@ MEMOIRE_HOME="$WORK/home" \
 MEMOIRE_AUTO_DERIVE=1 \
 MEMOIRE_DB= \
 MEMOIRE_DERIVE_BIN="$WORK/bin/fake-derive" \
+MEMOIRE_CAPTURE_CODEX_BIN="$WORK/bin/noop-capture" \
+MEMOIRE_CAPTURE_OPENCODE_BIN="$WORK/bin/noop-capture" \
 MEMOIRE_DERIVE_KEY_ENV=MEMOIRE_TEST_UNSET_KEY_VAR \
 bash "$SWEEP"
 [[ ! -s "$LOG" && ! -s "$EXEC_LOG" ]] || fail "missing key must be a silent no-op"

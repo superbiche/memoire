@@ -183,11 +183,13 @@ qevent() { # qevent <source_event_id> -> the queue JSON of that id (first)
 #   STUB_FAIL_FROM=k   the k+1-th item of the whole run (and all later) fails
 #   STUB_FAIL_SESSION=s any batch that contains session s fails at its first item
 #   STUB_SLEEP=x       seconds slept per call
+#   WAL_PROBE=cmd      run "cmd queue" first (T3; the adapter waits for it)
 make_stub() {
   cat >"$SCRATCH/bin/stub-queue" <<'STUB'
 #!/usr/bin/env bash
 set -u
 : "${REC:?}"
+[[ -n "${WAL_PROBE:-}" ]] && "$WAL_PROBE" queue
 if [[ "$1" == "-batch-file" ]]; then
   f="$2"
 else
@@ -230,11 +232,16 @@ rec_count() { rec_items | wc -l; }
 # --- sqlite3 shim: timings, argv, failure injection, delay --------------------
 # SHIM_SLEEP=x: sleep x seconds before every statement that contains SHIM_SLEEP_MATCH
 # SHIM_GATE=f: at a statement that contains SHIM_GATE_MATCH, create f.at and wait for f (60 s at most)
+# WAL_PROBE=cmd: run "cmd read" before every statement (T3; the adapter waits for it)
+# SHIM_READS=dir: write there what reads_are_short needs: the CPU time (ms) and the text of every statement,
+#   and the reads of a database that writes to a pipe or gets its SQL from the standard input
+READ_MAX_MS=1000
 make_shim() {
   cat >"$SCRATCH/bin/sqlite3-shim" <<SHIM
 #!/usr/bin/env bash
 real="$REAL_SQLITE3"
 log="\${SHIM_LOG:-/dev/null}"
+[[ -n "\${WAL_PROBE:-}" ]] && "\$WAL_PROBE" read
 s=\$(date +%s%3N)
 [[ -n "\${SHIM_SQL_LOG:-}" ]] && printf '%s\\n@@STMT@@\\n' "\${!#}" >>"\$SHIM_SQL_LOG"
 [[ -n "\${SHIM_SLEEP_MATCH:-}" && "\$*" == *"\$SHIM_SLEEP_MATCH"* ]] && sleep "\${SHIM_SLEEP:-0}"
@@ -249,7 +256,15 @@ if [[ -n "\${SHIM_FAIL_MATCH:-}" && "\$*" == *"\$SHIM_FAIL_MATCH"* ]]; then
     exit 5
   fi
 fi
-"\$real" "\$@"; rc=\$?
+if [[ -z "\${SHIM_READS:-}" ]]; then
+  "\$real" "\$@"; rc=\$?
+else
+  [[ "\$*" == *file:* ]] && [[ -p /proc/self/fd/1 || "\${!#}" == file:* ]] && echo "\${*//\$'\n'/ }" >>"\$SHIM_READS/open-ended"
+  TIMEFORMAT='%3U %3S'
+  { time "\$real" "\$@" 2>&3 3>&-; } 3>&2 2>"\$SHIM_READS/time.\$\$"; rc=\$?
+  read -r u k < <(tail -n 1 "\$SHIM_READS/time.\$\$")   # (seconds with 3 decimals, after a point or a comma)
+  echo "\$(( 10#\${u//[.,]/} + 10#\${k//[.,]/} )) \${*//\$'\n'/ }" >>"\$SHIM_READS/cpu"
+fi
 printf '%s %s %s %s\n' "\$s" "\$(date +%s%3N)" "\$rc" "\${*:1:\$(( \$# - 1 ))}" >>"\$log"
 exit \$rc
 SHIM
@@ -262,6 +277,19 @@ mkdir -p "$SCRATCH/shimpath"
 ln -sf "$SCRATCH/bin/sqlite3-shim" "$SCRATCH/shimpath/sqlite3"
 use_shim() { SQLITE_BIN=sqlite3; SHIM_LOG="$REC/sqlite.log"; : >"$SHIM_LOG"; OCENV+=(PATH="$SCRATCH/shimpath:$PATH" SHIM_LOG="$SHIM_LOG" SHIM_COUNT="$REC/shim.count"); }
 shim_max_ms() { awk '{d=$2-$1; if (d>m) m=d} END {print m+0}' "$SHIM_LOG"; }
+# A read transaction lasts as long as its sqlite3 process, and how long a process takes says as much about the
+# load of the host as about the statement. What the statement itself needs is CPU time, which does not count
+# the time the process waits for a CPU or for the disk (how much a read may take from the disk is T22 and T23).
+# Nothing else can make a read last: it has a -safe shell (no command, no file), no lock to wait for, and,
+# checked here, it waits for no other process: neither for one that reads its output from a pipe, nor for one
+# that sends it SQL on the standard input.
+reads_are_short() { # <test> <the SHIM_READS directory of the run>; sets MAXCPU
+  local t="$1" dir="$2" worst
+  [[ ! -e "$dir/open-ended" ]] || fail "$t: a read of the database lasts as long as another process wants (its output is a pipe, or its SQL comes from the standard input): $(head -1 "$dir/open-ended" | cut -c1-300)"
+  read -r MAXCPU worst < <(sort -rn "$dir/cpu")
+  [[ -n "$MAXCPU" ]] || fail "$t: no statement was timed"
+  (( MAXCPU < READ_MAX_MS )) || fail "$t: a read transaction needs $MAXCPU ms of CPU time (want < $READ_MAX_MS): ${worst:0:300}"
+}
 
 # --- a signal at a known point of a run ----------------------------------------
 # A test signals a run once the run has WRITTEN something that proves where it is, never after a fixed
@@ -557,114 +585,91 @@ INSERT INTO part VALUES ('pbx', 'mb2', 'big', $((OLD + 1100)), $((OLD + 1100)), 
 SRC_TXT="$(sqlite3 "$DB" "SELECT length(json_extract(data, '\$.text')) FROM part WHERE id = 'pbt';")"
 SRC_OUT="$(sqlite3 "$DB" "SELECT length(json_extract(data, '\$.state.output')) FROM part WHERE id = 'pbx';")"
 new_home t3b; use_shim
-OCENV+=(MEMOIRE_OPENCODE_READ_TIMEOUT_S=100)
+mkdir "$REC/reads"
+OCENV+=(MEMOIRE_OPENCODE_READ_TIMEOUT_S=300 SHIM_READS="$REC/reads")
+# The cost of the run is its CPU time (user and system seconds of all its processes), which does not count
+# the time it waits for a loaded host. The 300 s only bound a run that is stuck.
+TIMEFORMAT='%0U %0S'
 t0="$(date +%s)"
-oc_prep "$DB"; timeout 100 "${OCC[@]}" --full >/dev/null 2>"$SCRATCH/t3b.err"
+oc_prep "$DB"
+{ time timeout 300 "${OCC[@]}" --full >/dev/null 2>"$SCRATCH/t3b.err"; } 2>"$SCRATCH/t3b.cpu"
 rc=$?
 t1="$(date +%s)"
 [[ "$rc" == "0" ]] || fail "T3: the huge-row run exited $rc after $((t1 - t0)) s: $(tail -2 "$SCRATCH/t3b.err")"
-(( t1 - t0 <= 60 )) || fail "T3: the huge-row run took $((t1 - t0)) s"
+read -r cpu_u cpu_s <"$SCRATCH/t3b.cpu"
+CPU_S=$(( cpu_u + cpu_s ))
+(( CPU_S <= 60 )) || fail "T3: the huge-row run took $CPU_S s of CPU time"
 [[ "$(qevent "opencode:part:pbt:u$(printf '%016d' $OLD)" | jq -r '.payload.text | length')" == "$SRC_TXT" ]] || fail "T3: the 5 MB text is not exact"
 [[ "$(qevent "opencode:part:pbt:u$(printf '%016d' $OLD)" | jq -j '.payload.text' | sha256sum)" == "$(sqlite3 "$DB" "SELECT json_extract(data, '\$.text') FROM part WHERE id = 'pbt';" | head -c -1 | sha256sum)" ]] || fail "T3: the 5 MB multibyte text is not byte-identical"
 grep -qiE $'\xef\xbf\xbd|\\\\ufffd' "$QDIR"/*.json && fail "T3: a replacement character (U+FFFD) appeared in an event"
 [[ "$(qevent "opencode:part:pbx:u$(printf '%016d' $((OLD + 1100))):outcome" | jq -r '.payload.state_out.output | length')" == "$SRC_OUT" ]] || fail "T3: the 20 MB tool output is not exact"
 MAXMS="$(shim_max_ms)"
-(( MAXMS < 1000 )) || fail "T3: the longest read transaction was $MAXMS ms (want < 1000)"
-echo "   huge rows: 5 MB + 20 MB, run $((t1 - t0)) s, longest sqlite3 process $MAXMS ms"
+reads_are_short T3 "$REC/reads"; BIGCPU="$MAXCPU"
+echo "   huge rows: 5 MB + 20 MB, run $((t1 - t0)) s ($CPU_S s of CPU), longest sqlite3 process $MAXMS ms (longest statement $MAXCPU ms of CPU)"
 # (c) no read overlaps a queue write (the stub logs its own intervals)
 new_home t3c; use_stub; use_shim
 oc "$SCRATCH/t3a.db" --full >/dev/null 2>&1 || fail "T3: overlap run failed"
 overl="$(awk 'NR==FNR {qs[NR]=$1; qe[NR]=$2; n=NR; next} {for (i=1;i<=n;i++) if ($1 < qe[i] && $2 > qs[i]) c++} END {print c+0}' "$REC/calls.log" "$SHIM_LOG")"
 [[ "$overl" == "0" ]] || fail "T3: $overl read(s) overlapped a queue write"
-# (d) a concurrent WAL writer: the log must be checkpointable while the adapter runs.
-# A control comes first: the same noise writer and checkpointer with NO adapter, for a window as long as a
-# quiet adapter run. A slow disk can starve the checkpointer by itself; a window in which even the control
-# completes no checkpoint cannot show the property, so the attempt is void and repeated (3 attempts), then
-# part (d) is SKIPPED. Only when the control succeeds does an adapter window without a successful
-# checkpoint fail. MEMOIRE_TEST_T3D_ADAPTER (a fault-injection copy of the adapter) and
-# MEMOIRE_TEST_T3D_STARVE=1 (a reader held by the test itself, to exercise the void path) only serve the
-# verification of this logic.
-T3D_ADAPTER="${MEMOIRE_TEST_T3D_ADAPTER:-$ADAPTER}"
-new_home t3dcal; use_stub
-CALDB="$SCRATCH/wal-cal.db"; cp "$DB" "$CALDB"; sqlite3 "$CALDB" "PRAGMA journal_mode=WAL;" >/dev/null
-OCENV+=(MEMOIRE_OPENCODE_READ_TIMEOUT_S=60)
-c0="$(date +%s%3N)"; oc "$CALDB" --full >/dev/null 2>&1; c1="$(date +%s%3N)"
-CTRL_MS=$(( c1 - c0 )); (( CTRL_MS < 2000 )) && CTRL_MS=2000; (( CTRL_MS > 15000 )) && CTRL_MS=15000
-WDB="$SCRATCH/wal.db"; WALM="$SCRATCH/wal-measures.txt"
-t3d_noise_start() {
-  cp "$DB" "$WDB"; rm -f "$WDB-wal" "$WDB-shm"
-  sqlite3 "$WDB" "PRAGMA journal_mode=WAL; CREATE TABLE noise (x blob);" >/dev/null
-  rm -f "$SCRATCH/wal.sql"; mkfifo "$SCRATCH/wal.sql"
-  touch "$SCRATCH/wal.run"
-  ( while [[ -e "$SCRATCH/wal.run" ]]; do echo "INSERT INTO noise VALUES (randomblob(2000));"; sleep 0.01; done ) >"$SCRATCH/wal.sql" &
-  wpid1=$!
-  sqlite3 "$WDB" <"$SCRATCH/wal.sql" >/dev/null 2>&1 &
-  wpid2=$!
-  wpid4=""
-  sleep 0.5
-  if [[ "${MEMOIRE_TEST_T3D_STARVE:-}" == "1" ]]; then   # once the log holds frames: a reader at mark 0 would not block
-    sqlite3 "$WDB" "BEGIN; SELECT count(*) FROM noise;" ".shell sleep 20" >/dev/null 2>&1 &
-    wpid4=$!
-    sleep 0.2
-  fi
-  : >"$WALM"
-  ( while [[ -e "$SCRATCH/wal.run" ]]; do
-      wb="$(stat -c %s "$WDB-wal" 2>/dev/null || echo 0)"
-      r="$(sqlite3 "$WDB" ".timeout 50" "PRAGMA wal_checkpoint(TRUNCATE);" 2>/dev/null | tr '|' ' ')"
-      printf '%s %s %s\n' "$(date +%s%3N)" "${r:-9 0 0}" "$wb" >>"$WALM"
-      sleep 0.2
-    done ) &
-  wpid3=$!
-  sleep 0.4
+# (d) a concurrent WAL writer: the log must be checkpointable while the adapter runs. So the adapter may hold a
+# read transaction only during a read, and (b) shows that a read is short. This is checked AT A KNOWN POINT, not
+# by a race: before every statement and in every queue write of the run the adapter waits for wal-probe, which
+# commits a row and empties the log (wal_checkpoint TRUNCATE) with no busy timeout. No read is under way then
+# and nobody else writes, so only a reader that the adapter left open can make the checkpoint busy, whatever the
+# load of the host. The probe then starts one more commit and does not wait for it: that commit runs beside the
+# read that follows, and the next probe waits until it has ended.
+# A connection of the test stays open all along, like the one of a running OpenCode (without it the last writer
+# to close would remove -wal and -shm). With it every run of the test shows that the probe works: the checkpoint
+# succeeds with no adapter, is busy while that connection holds a read transaction, and succeeds again after.
+# MEMOIRE_TEST_T3D_ADAPTER (a fault-injection copy of the adapter) replaces the adapter in this part only.
+WDB="$SCRATCH/wal.db"; PROBES="$SCRATCH/wal-probes.txt"
+cp "$DB" "$WDB"; : >"$PROBES"
+sqlite3 "$WDB" "PRAGMA synchronous=OFF; PRAGMA journal_mode=WAL; CREATE TABLE noise (at TEXT);" >/dev/null || fail "T3: no WAL database"
+cat >"$SCRATCH/bin/wal-probe" <<PROBE
+#!/usr/bin/env bash
+exec 9>"$WDB.commit"; flock 9   # held by the commit that the previous probe started, until it has ended
+r="\$("$REAL_SQLITE3" -bail "$WDB" "PRAGMA synchronous=OFF; INSERT INTO noise VALUES ('\$1'); PRAGMA wal_checkpoint(TRUNCATE);" 2>&1)"
+printf '%s %s\\n' "\$1" "\${r//\$'\\n'/ }" >>"$PROBES"
+"$REAL_SQLITE3" "$WDB" "PRAGMA synchronous=OFF; INSERT INTO noise VALUES ('beside');" >/dev/null 2>>"$PROBES.err" &
+PROBE
+chmod +x "$SCRATCH/bin/wal-probe"
+coproc HARNESS { exec "$REAL_SQLITE3" "$WDB" 2>&1; }
+conn_pid=$!; conn_in="${HARNESS[1]}"; conn_out="${HARNESS[0]}"
+harness() { # <sql that prints one number>: run it on the open connection and wait for its answer
+  local r=""
+  printf '%s\n' "$1" >&"$conn_in"
+  read -r -t 60 -u "$conn_out" r
+  [[ "$r" =~ ^[0-9]+$ ]] || fail "T3: the open connection answered '$r' to: $1"
 }
-t3d_noise_stop() {
-  rm -f "$SCRATCH/wal.run"; sleep 0.5
-  [[ -n "$wpid4" ]] && pkill -P "$wpid4" 2>/dev/null   # the holder's sleeper, by parent pid (never by pattern)
-  kill "$wpid1" "$wpid2" "$wpid3" ${wpid4:+"$wpid4"} 2>/dev/null
-  wait 2>/dev/null
-}
-t3d_window() { # t3d_window <from ms> <to ms> -> "attempted succeeded"
-  awk -v a="$1" -v b="$2" '$1 >= a && $1 <= b {n++; if ($2 == 0) k++} END {print n+0, k+0}' "$WALM"
-}
-T3D_SKIP=""; T3D_DONE=""
-for attempt in 1 2 3; do
-  new_home t3d; use_stub; use_shim
-  t3d_noise_start
-  k0="$(date +%s%3N)"; sleep "$(awk -v m="$CTRL_MS" 'BEGIN {printf "%.3f", m / 1000}')"; k1="$(date +%s%3N)"
-  read -r cck cok <<<"$(t3d_window "$k0" "$k1")"
-  if (( cok == 0 )); then
-    t3d_noise_stop
-    echo "   WAL control attempt $attempt VOID: noise writer alone, no adapter, $((k1 - k0)) ms window: $cck checkpoints, $cok succeeded; the environment cannot show the property"
-    T3D_SKIP="attempt $attempt: control $cck checkpoints, $cok succeeded in $((k1 - k0)) ms"
-    continue
-  fi
-  OCENV+=(MEMOIRE_OPENCODE_READ_TIMEOUT_S=60)
-  a0="$(date +%s%3N)"
-  ADAPTER_SAVE="$ADAPTER"; ADAPTER="$T3D_ADAPTER"
-  oc_prep "$WDB"; ADAPTER="$ADAPTER_SAVE"
-  timeout 100 "${OCC[@]}" --full >/dev/null 2>"$SCRATCH/t3d.err"
-  rc=$?
-  a1="$(date +%s%3N)"
-  t3d_noise_stop
-  T3D_DONE=1; break
-done
-if [[ -z "$T3D_DONE" ]]; then
-  echo "   SKIP T3 (d): three void attempts, the noise writer alone left the log uncheckpointable in every control window ($T3D_SKIP); the other parts of T3 decide"
-  pass T3 "longest read $MAXMS ms on 5 MB + 20 MB rows; part (d) SKIPPED (control window could not checkpoint)"
-else
-  [[ "$rc" == "0" ]] || fail "T3: adapter under a concurrent writer exited $rc: $(tail -2 "$SCRATCH/t3d.err")"
-  grep -q 'source=primary-ro' "$SCRATCH/t3d.err" || fail "T3: a database with a live -wal/-shm must be opened mode=ro (got: $(grep -o 'source=[a-z-]*' "$SCRATCH/t3d.err"))"
-  read -r nck nok <<<"$(t3d_window "$a0" "$a1")"
-  maxwal="$(awk '{if ($5>m) m=$5} END {print m+0}' "$WALM")"
-  noise="$(sqlite3 "$WDB" "SELECT count(*) FROM noise;")"
-  (( noise >= 50 )) || fail "T3: the concurrent writer was not writing ($noise rows)"
-  NUMS="control window (noise only, $((k1 - k0)) ms): $cck checkpoints, $cok succeeded; adapter window ($((a1 - a0)) ms): $nck checkpoints, $nok succeeded (TRUNCATE busy=0); writer $noise rows; largest wal seen $maxwal bytes; attempt $attempt"
-  echo "   WAL: $NUMS"
-  (( nck >= 2 )) || fail "T3: too few checkpoints attempted during the adapter run ($NUMS)"
-  (( nok >= 1 )) || fail "T3: no checkpoint could complete while the adapter ran although the control succeeded: the reader stays open ($NUMS)"
-  (( maxwal < 16777216 )) || fail "T3: the write-ahead log grew to $maxwal bytes while the adapter ran ($NUMS)"
-  pass T3 "longest read $MAXMS ms on 5 MB + 20 MB rows; WAL checkpointed $nok/$nck times during the run (control $cok/$cck)"
-fi
+harness "SELECT count(*) FROM noise;"
+"$SCRATCH/bin/wal-probe" alone
+new_home t3d; use_stub; use_shim
+mkdir "$REC/reads"
+OCENV+=(MEMOIRE_OPENCODE_READ_TIMEOUT_S=300 SHIM_READS="$REC/reads" WAL_PROBE="$SCRATCH/bin/wal-probe")
+ADAPTER_SAVE="$ADAPTER"; ADAPTER="${MEMOIRE_TEST_T3D_ADAPTER:-$ADAPTER}"
+oc_prep "$WDB"; ADAPTER="$ADAPTER_SAVE"
+timeout 300 "${OCC[@]}" --full >/dev/null 2>"$SCRATCH/t3d.err"
+rc=$?
+[[ "$rc" == "0" ]] || fail "T3: adapter under a concurrent writer exited $rc: $(tail -2 "$SCRATCH/t3d.err")"
+grep -q 'source=primary-ro' "$SCRATCH/t3d.err" || fail "T3: a database with a live -wal/-shm must be opened mode=ro (got: $(grep -o 'source=[a-z-]*' "$SCRATCH/t3d.err"))"
+grep -q '^alone 0|' "$PROBES" || fail "T3: the log cannot be checkpointed with no adapter at all: $(grep '^alone' "$PROBES")"
+NREAD="$(grep -c '^read ' "$PROBES")"; NQUEUE="$(grep -c '^queue ' "$PROBES")"
+(( NREAD >= 5 && NQUEUE >= 1 )) || fail "T3: too few checkpoints during the adapter run ($NREAD before a statement, $NQUEUE in a queue write)"
+BUSY="$(grep -E '^(read|queue) ' "$PROBES" | grep -v '^[a-z]* 0|')"
+[[ -z "$BUSY" ]] || fail "T3: $(wc -l <<<"$BUSY") of $((NREAD + NQUEUE)) checkpoints could not complete at a point where the adapter was not reading: a read transaction stays open (first: $(head -1 <<<"$BUSY"))"
+reads_are_short T3 "$REC/reads"
+harness "BEGIN; SELECT count(*) FROM noise;"
+"$SCRATCH/bin/wal-probe" held
+harness "COMMIT; SELECT 1;"
+"$SCRATCH/bin/wal-probe" released
+grep -q '^held 1|' "$PROBES" || fail "T3: the probe does not see an open read transaction: $(grep '^held' "$PROBES")"
+grep -q '^released 0|' "$PROBES" || fail "T3: the log cannot be checkpointed once the reader has ended: $(grep '^released' "$PROBES")"
+flock "$WDB.commit" true   # the last commit has ended
+NPROBE="$(wc -l <"$PROBES")"; NOISE="$(sqlite3 "$WDB" "SELECT count(*) FROM noise;")"
+[[ "$NOISE" == "$((2 * NPROBE))" ]] || fail "T3: the concurrent writer committed $NOISE rows in $NPROBE probes (want 2 in each): $(head -2 "$PROBES.err")"
+exec {conn_in}>&-; wait "$conn_pid"
+echo "   WAL: $NREAD checkpoints before a statement and $NQUEUE in a queue write, none busy; busy with a reader held by the test; $NOISE rows committed by the writer"
+pass T3 "longest read $BIGCPU ms of CPU on 5 MB + 20 MB rows; WAL checkpointed at all $((NREAD + NQUEUE)) points between two reads"
 fi
 
 # =============================================================================

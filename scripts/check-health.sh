@@ -3,10 +3,11 @@
 # Copyright (C) 2026 Michel Tomas
 set -euo pipefail
 
-# MEMOIRE_BASE_URL is the ratified single knob for every API consumer
-# (docs/R10-DESIGN.md); MEMOIRE_BASE (a full /v1 base) stays as the
-# explicit compatibility override and wins when both are set.
-BASE="${MEMOIRE_BASE:-${MEMOIRE_BASE_URL:-http://127.0.0.1:37778}/v1}"
+# MEMOIRE_BASE_URL is the one knob of the read path, without the /v1 suffix
+# (docs/INJECTION-AND-SEARCH.md, "Base-URL resolution"). MEMOIRE_BASE, the older
+# name with the suffix, counts only when MEMOIRE_BASE_URL is unset or empty.
+BASE="${MEMOIRE_BASE_URL:+${MEMOIRE_BASE_URL%/}/v1}"
+BASE="${BASE:-${MEMOIRE_BASE:-http://${MEMOIRE_ADDR:-127.0.0.1:37778}/v1}}"
 HOME_DIR="${MEMOIRE_HOME:-$HOME/.memoire}"
 
 MAX_QUEUE_DEPTH="${MEMOIRE_MAX_QUEUE_DEPTH:-20}"
