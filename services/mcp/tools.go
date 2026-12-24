@@ -169,7 +169,13 @@ func readOwnGroups(ctx context.Context, request mcp.CallToolRequest, read func(e
 	if err != nil || len(resp.Hits) == 0 || request.GetString("project", "") != "" || request.GetBool("all_projects", false) {
 		return resp, "", err
 	}
-	groups := loadClientGroups()
+	groups, err := loadClientGroups()
+	if err != nil {
+		own, total := resolveSession(ctx).project, len(resp.Hits)
+		resp.Hits = slices.DeleteFunc(resp.Hits, func(h searchHit) bool { return h.Project != own })
+		resp.Context = "" // written by the API from the hits it served
+		return resp, fmt.Sprintf("\n\n(The project registry cannot be read, so only project %q is served; %d of the first %d hits were left out: %v. To read them: all_projects=true, or project=<key> for one project.)", own, total-len(resp.Hits), total, err), nil
+	}
 	if len(groups) == 0 {
 		return resp, "", nil
 	}

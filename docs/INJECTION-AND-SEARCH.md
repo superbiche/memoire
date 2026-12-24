@@ -178,7 +178,8 @@ so no client is named in this repository or in the server's configuration:
   too stays readable.
 - The session's own group comes from its directory, resolved like its captures are
   (`memoire-resolve-project.sh`), so a worktree or a clone counts as its repository.
-- Without a registry there is no group and nothing is left out.
+- Without a registry there is no group and nothing is left out. When the registry is
+  there and cannot be read, an unscoped read serves the session's own project only, and says so.
 
 The API side is a plain filter: `exclude_project` (repeatable query parameter) or
 `exclude_projects` (body field) on `/v1/search`, `/v1/context` and `/v1/timeline`,

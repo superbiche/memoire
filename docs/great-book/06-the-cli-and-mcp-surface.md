@@ -305,7 +305,8 @@ A read that names no project also leaves out the projects of clients the calling
 session does not work for, and its last line says how many hits that removed.
 `all_projects` reads across every client, and naming a `project` reads that one,
 whoever owns it. The clients come from the project registry when the call is made;
-without a registry, nothing is left out.
+without a registry, nothing is left out; with a registry that cannot be read, only the
+session's own project is served.
 
 Search and timeline return one compact line per hit:
 

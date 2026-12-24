@@ -64,7 +64,14 @@ func clientHome(t *testing.T) string {
 
 func TestClientGroupsOwnTheirKeys(t *testing.T) {
 	clientHome(t)
-	groups := loadClientGroups()
+	load := func() map[string]*clientGroup {
+		groups, err := loadClientGroups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return groups
+	}
+	groups := load()
 	owner := func(project string) string {
 		var owners []string
 		for name, g := range groups {
@@ -99,14 +106,14 @@ func TestClientGroupsOwnTheirKeys(t *testing.T) {
 		writeFiles(t, work, map[string]string{"projects.json": fmt.Sprintf(
 			`{"projects":{"one":{"path":"%[1]s/one","tracker":"jira"},"two":{"path":"%[1]s/two","tracker":"fibery"}}}`,
 			filepath.Join(work, shared))})
-		groups = loadClientGroups()
+		groups = load()
 		if owner("one") != "one" || owner("two") != "" || owner(shared) != "" {
 			t.Errorf("%s: one=%q two=%q %s=%q, want only one in a group", shared, owner("one"), owner("two"), shared, owner(shared))
 		}
 	}
 
 	t.Setenv("LIAISON_PROJECTS_REGISTRY", "/no/such/registry.json")
-	if groups := loadClientGroups(); len(groups) != 0 {
+	if groups := load(); len(groups) != 0 {
 		t.Errorf("without a registry there is no group, got %d", len(groups))
 	}
 }
@@ -116,7 +123,11 @@ func TestSessionKnowsItsOwnClient(t *testing.T) {
 	foreign := func(dir string) string {
 		t.Setenv("CLAUDE_PROJECT_DIR", dir)
 		var names []string
-		for _, g := range foreignTo(loadClientGroups(), resolveSession(t.Context())) {
+		groups, err := loadClientGroups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range foreignTo(groups, resolveSession(t.Context())) {
 			names = append(names, g.name)
 		}
 		slices.Sort(names)
@@ -263,6 +274,17 @@ func TestUnscopedReadsLeaveOtherClientsOut(t *testing.T) {
 				}
 				t.Setenv("LIAISON_PROJECTS_REGISTRY", "/no/such/registry.json")
 				check("no registry", call(acme, map[string]any{}), "1234", "")
+				broken := filepath.Join(t.TempDir(), "projects.json")
+				if err := os.WriteFile(broken, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("LIAISON_PROJECTS_REGISTRY", broken)
+				resolver := filepath.Join(t.TempDir(), "resolve")
+				if err := os.WriteFile(resolver, []byte("#!/bin/sh\nprintf 'tools\\t%s\\n' \"$2\"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("MEMOIRE_RESOLVE_PROJECT", resolver)
+				check("broken registry", call(tools, map[string]any{}), "3", "3 of the first 4 hits were left out")
 			})
 		}
 	}

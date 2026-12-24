@@ -7,6 +7,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +30,9 @@ import (
 // holds the entry, and every entry of that directory is of the same client. An
 // entry held by no client directory is a group of its own.
 //
-// Without a registry there is no group and nothing is left out.
+// Without a registry there is no group and nothing is left out. A registry that
+// is there and cannot be read says nothing about whose a project is: such a read
+// serves the session's own project only.
 type clientGroup struct {
 	name   string
 	client bool            // name is a client's, not that of one lone project
@@ -73,17 +78,20 @@ func within(path, dir string) bool {
 }
 
 // readRegistry returns the entries of a registry file. An entry of another
-// shape (a bare path) is read as far as it goes; a missing or broken file has none.
-func readRegistry[T any](path string) map[string]T {
+// shape (a bare path) is read as far as it goes; a missing file has none.
+func readRegistry[T any](path string) (map[string]T, error) {
 	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var doc struct {
 		Projects map[string]json.RawMessage `json:"projects"`
 	}
-	if json.Unmarshal(raw, &doc) != nil {
-		return nil
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	out := make(map[string]T, len(doc.Projects))
 	for key, value := range doc.Projects {
@@ -92,12 +100,15 @@ func readRegistry[T any](path string) map[string]T {
 			out[key] = entry
 		}
 	}
-	return out
+	return out, nil
 }
 
 // loadClientGroups reads the registries and returns the client groups by name.
-func loadClientGroups() map[string]*clientGroup {
-	entries := readRegistry[registryEntry](agentsFile("LIAISON_PROJECTS_REGISTRY", "projects.json"))
+func loadClientGroups() (map[string]*clientGroup, error) {
+	entries, err := readRegistry[registryEntry](agentsFile("LIAISON_PROJECTS_REGISTRY", "projects.json"))
+	if err != nil {
+		return nil, err
+	}
 	home, _ := os.UserHomeDir()
 	var roots []string
 	for _, root := range strings.Split(envOr("MEMOIRE_KEY_PREFIXES", filepath.Join(home, "dev")), ":") {
@@ -196,7 +207,11 @@ func loadClientGroups() map[string]*clientGroup {
 		Paths   []string `json:"paths"`
 		Aliases []string `json:"aliases"`
 	}
-	for id, e := range readRegistry[captureEntry](agentsFile("MEMOIRE_PROJECTS_REGISTRY", "memoire-projects.json")) {
+	captures, err := readRegistry[captureEntry](agentsFile("MEMOIRE_PROJECTS_REGISTRY", "memoire-projects.json"))
+	if err != nil {
+		return nil, err
+	}
+	for id, e := range captures {
 		var g *clientGroup
 		for _, path := range e.Paths {
 			if g = groupOf(expandHome(path)); g != nil {
@@ -210,7 +225,7 @@ func loadClientGroups() map[string]*clientGroup {
 			delete(g.keys, key)
 		}
 	}
-	return groups
+	return groups, nil
 }
 
 // memoireFileProject is the project a checkout's .memoire file names, or "".
