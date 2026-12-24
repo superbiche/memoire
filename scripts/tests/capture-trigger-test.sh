@@ -123,10 +123,12 @@ exit "${STUB_RC:-0}"
 STUB
 chmod +x "$SCRATCH/bin/reader"
 # Stub queue writer for the real readers: per call, one line "CALL <id>..." and one stdout line
-# per batch item (the codex reader counts them); SLOWQ: seconds to sleep first.
+# per batch item (the codex reader counts them); SLOWQ: seconds to sleep first. The queue lane
+# each call saw goes to $QLOG.lane.
 cat > "$SCRATCH/bin/queue" <<'STUB'
 #!/usr/bin/env bash
 [[ -n "${SLOWQ:-}" ]] && sleep "$SLOWQ"
+echo "${MEMOIRE_QUEUE_LANE-unset}" >> "$QLOG.lane"
 args=("$@"); batch=""; single=""
 for ((i = 0; i < ${#args[@]}; i++)); do
   case "${args[i]}" in -batch-file) batch="${args[i+1]}" ;; -source-event-id) single="${args[i+1]}" ;; esac
@@ -563,6 +565,10 @@ ok "g codex: events were queued, every id once" test "$(grep -c '^ID codex:' "$Q
 BEFORE="$(grep -c '^ID ' "$QLOG")"
 race_env env MEMOIRE_CAPTURE_CODEX_BIN="$CX_READER" MEMOIRE_TRIGGER_STEP_MS=100 bash "$CX" --run "$RO" u1 cx-alpha-0001 2>/dev/null
 ok "g codex: a later trigger adds no duplicate (shared cursor)" test "$(grep -c '^ID ' "$QLOG")" -eq "$BEFORE" && has "$(lastlog codex)" "status=empty"
+ok "g codex: the catch-up reader queues outside the live lane" test "$(sort -u "$QLOG.lane")" = unset
+newcase "$ON_ALL"
+race_env env MEMOIRE_CAPTURE_CODEX_BIN="$CX_READER" MEMOIRE_TRIGGER_STEP_MS=100 bash "$CX" --run "$RO" u1 cx-alpha-0001 2>/dev/null
+ok "g codex: the trigger queues the same events in the live lane" has "$(lastlog codex)" "status=captured" && test "$(grep -c '^ID ' "$QLOG")" -eq "$BEFORE" && test "$(sort -u "$QLOG.lane")" = live
 # OpenCode: the wrapper's own lock (pending marker) stands for the reader's session lock, tested above (f4);
 # the reader's flock -n on the session cursor is covered by tests/foreign/opencode-capture.sh.
 

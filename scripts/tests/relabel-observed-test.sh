@@ -60,17 +60,43 @@ fi
 # Simulate an in-flight derive with a sleeping decoy whose cmdline matches.
 DECOY="$TMP/memoire-derive-decoy"
 printf '#!/usr/bin/env bash\nsleep 30\n' > "$DECOY" && chmod +x "$DECOY"
-"$DECOY" & DECOY_PID=$!
-if MEMOIRE_RELABEL_APPLY=yes "$SCRIPT" --db="$DB" --apply >/dev/null 2>&1; then
-  kill "$DECOY_PID" 2>/dev/null || true
-  fail "apply must refuse while a memoire-derive process is running"
-fi
+"$DECOY" >/dev/null 2>&1 & DECOY_PID=$!
+# expect_quiesce_refusal <what> <env args...>: run the script as an operator
+# would (a subprocess) and require the guard's own refusal, not just a failure.
+expect_quiesce_refusal() {
+  local what="$1" err rc=0
+  shift
+  err="$(env MEMOIRE_RELABEL_APPLY=yes "$@" "$SCRIPT" --db="$DB" --apply 2>&1 >/dev/null)" || rc=$?
+  if [[ "$rc" != 3 || "$err" != *"a memoire-derive process is running"* ]]; then
+    kill "$DECOY_PID" 2>/dev/null || true
+    fail "$what: apply must refuse while a memoire-derive process is running (rc=$rc): $err"
+  fi
+}
+expect_quiesce_refusal "plain apply"
+# The removed bypass variable must no longer disarm the guard.
+expect_quiesce_refusal "legacy env bypass" MEMOIRE_RELABEL_SKIP_QUIESCE=yes
+# Nor may the test seam be reached from the environment: functions exported
+# under the seam's name or as pgrep do not reach an executed script's guard.
+expect_quiesce_refusal "exported functions" \
+  'BASH_FUNC_live_derive_processes%%=() { return 1; }' 'BASH_FUNC_pgrep%%=() { return 1; }'
 kill "$DECOY_PID" 2>/dev/null || true
 wait "$DECOY_PID" 2>/dev/null || true
 [[ "$(snapshot)" == "$before" ]] || fail "quiesce-refused apply mutated the database"
 
+# apply_unguarded runs the double-gated apply with the guard's process listing
+# replaced in-process, so a derive running on this host cannot fail the fixture.
+# Sourcing the script runs nothing; the redefinition dies with the subshell.
+apply_unguarded() (
+  # shellcheck source=/dev/null
+  source "$SCRIPT"
+  # shellcheck disable=SC2329  # called by main
+  live_derive_processes() { return 1; }
+  export MEMOIRE_RELABEL_APPLY=yes
+  main --db="$DB" --apply
+)
+
 # --- double-gated apply relabels exactly the ruled scope ---------------------
-out="$(MEMOIRE_RELABEL_APPLY=yes MEMOIRE_RELABEL_SKIP_QUIESCE=yes "$SCRIPT" --db="$DB" --apply)"
+out="$(apply_unguarded)"
 grep -q "re-labeled rows:       2" <<<"$out" || fail "apply must report exactly 2 rows, got: $out"
 grep -q "^OK$" <<<"$out" || fail "apply must end OK"
 
@@ -78,7 +104,7 @@ after_expected="1:inferred;2:inferred;3:observed;4:observed;5:observed;6:inferre
 [[ "$(snapshot)" == "$after_expected" ]] || fail "post-apply state wrong: $(snapshot)"
 
 # Idempotent: a second apply finds an empty scope.
-out="$(MEMOIRE_RELABEL_APPLY=yes MEMOIRE_RELABEL_SKIP_QUIESCE=yes "$SCRIPT" --db="$DB" --apply)"
+out="$(apply_unguarded)"
 grep -q "re-labeled rows:       0" <<<"$out" || fail "second apply must re-label 0 rows"
 
 echo "relabel-observed-test: OK"

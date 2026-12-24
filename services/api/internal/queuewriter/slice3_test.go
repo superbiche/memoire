@@ -233,7 +233,7 @@ func TestWriteBytesRedactsButNeverRepairsTrailingJunk(t *testing.T) {
 func TestQueueFileNameCarriesFullContentHash(t *testing.T) {
 	body := []byte(`{"x":1}`)
 	sum := sha256.Sum256(body)
-	name := queueFileName("http", body)
+	name := queueFileNameAt(1, "http", false, body)
 	if !strings.HasSuffix(name, "-"+hex.EncodeToString(sum[:])+".json") {
 		t.Fatalf("queue file name must carry the FULL content hash (collision => identical bytes), got %q", name)
 	}

@@ -4,8 +4,10 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -32,6 +34,7 @@ var routes = []route{
 	{http.MethodGet, "/v1/health", func(h handlers.Handler) http.HandlerFunc { return h.Health }},
 	{http.MethodGet, "/metrics", func(h handlers.Handler) http.HandlerFunc { return h.Metrics }},
 	{http.MethodGet, "/v1/readiness", func(h handlers.Handler) http.HandlerFunc { return h.Readiness }},
+	{http.MethodGet, "/v1/liveness", func(h handlers.Handler) http.HandlerFunc { return h.Liveness }},
 	{http.MethodGet, "/v1/stats", func(h handlers.Handler) http.HandlerFunc { return h.Stats }},
 	{http.MethodGet, "/v1/credentials", func(h handlers.Handler) http.HandlerFunc { return h.ListCredentials }},
 	{http.MethodPost, "/v1/credentials/{id}/revoke", func(h handlers.Handler) http.HandlerFunc { return h.RevokeCredential }},
@@ -81,6 +84,9 @@ var routes = []route{
 }
 
 func New(cfg config.Config, store *db.Store, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	mux := http.NewServeMux()
 	h := handlers.New(cfg, store, logger)
 
@@ -88,7 +94,7 @@ func New(cfg config.Config, store *db.Store, logger *slog.Logger) http.Handler {
 		mux.HandleFunc(rt.method+" "+rt.path, rt.handler(h))
 	}
 
-	return recoverer(logger, auth(store, mux))
+	return recoverer(logger, auth(store, logger, mux))
 }
 
 // authExempt is the auth-exemption predicate, extracted so the D172 contract
@@ -98,11 +104,12 @@ func New(cfg config.Config, store *db.Store, logger *slog.Logger) http.Handler {
 // content — VMAgent scrapes it in-cluster and cannot carry a bearer.
 func authExempt(path string) bool {
 	return path == "/v1/health" || path == "/v1/readiness" ||
+		path == "/v1/liveness" ||
 		path == "/metrics" ||
 		path == "/ui" || strings.HasPrefix(path, "/ui/")
 }
 
-func auth(store *db.Store, next http.Handler) http.Handler {
+func auth(store *db.Store, logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-ID")
 		if requestID == "" {
@@ -121,6 +128,7 @@ func auth(store *db.Store, next http.Handler) http.Handler {
 		}
 		auth, ok, err := store.AuthenticateToken(r.Context(), got, source, requestID)
 		if err != nil {
+			logAuthFailure(logger, r, requestID, source, err)
 			http.Error(w, "authentication failed", http.StatusInternalServerError)
 			return
 		}
@@ -138,6 +146,24 @@ func auth(store *db.Store, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(authctx.With(r.Context(), auth)))
 	})
+}
+
+// logAuthFailure writes the one log line of a credential lookup the store
+// could not answer. Only the path is logged, never the URL: a read token can
+// ride the query string. The error comes from a lookup by token hash and
+// carries no credential.
+func logAuthFailure(logger *slog.Logger, r *http.Request, requestID, source string, err error) {
+	level := slog.LevelError
+	if errors.Is(err, context.Canceled) {
+		// The client went away: not a store fault.
+		level = slog.LevelWarn
+	}
+	logger.Log(r.Context(), level, "authentication lookup failed",
+		"request_id", requestID,
+		"route", r.Method+" "+r.URL.Path,
+		"source", source,
+		"error", err.Error(),
+	)
 }
 
 func bearer(header string) string {

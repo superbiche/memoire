@@ -32,14 +32,15 @@ base URL in a default local install is `http://127.0.0.1:37778`, set by
 
 ### Authentication and scopes
 
-Every request except health, readiness, metrics and the UI shell carries
+Every request except health, readiness, liveness, metrics and the UI shell carries
 `Authorization: Bearer <token>`. The local token lives in a file —
 `$MEMOIRE_HOME/token`, generated on first start if absent — and the server stores
 only its hash. Read-scope requests may alternatively pass the token as a `?token=`
 query parameter, which exists so that clients unable to set headers (a browser
-tab, a constrained hook) can still read. Four surfaces are unauthenticated:
-`GET /v1/health`, `GET /v1/readiness`, `GET /metrics` (Prometheus counters and
-gauges only, no stored content crosses it, D224) and the static `/ui/` shell.
+tab, a constrained hook) can still read. Five surfaces are unauthenticated:
+`GET /v1/health`, `GET /v1/readiness`, `GET /v1/liveness`, `GET /metrics`
+(Prometheus counters and gauges only, no stored content crosses it, D224) and the
+static `/ui/` shell.
 
 Three scopes exist, and a credential carries any subset of them:
 
@@ -86,7 +87,8 @@ answer to `curl` with nothing but a bearer token.
 - `GET /v1/sessions` and `GET /v1/sessions/{id}` — session listing and detail.
 - `GET /v1/stats` — exact store counts and write recency (a full-table count,
   heavy on a large store — not for probes).
-- `GET /v1/health`, `GET /v1/readiness`, `GET /metrics` — chapter 4.
+- `GET /v1/health`, `GET /v1/readiness`, `GET /v1/liveness`, `GET /metrics` —
+  chapter 4.
 
 Five of these — search (both methods), context, timeline, observation list and
 observation by id — carry the L0010 defaults, and they are the part of this
@@ -134,8 +136,11 @@ about conflicting project roots — which the MCP tools prepend to their output.
   that does not validate is preserved in `queue/failed/` rather than refused,
   because capture is never blocked. The body is a generic event; each client's
   native fields live inside `payload`, never as top-level columns.
-- `POST /v1/events/batch` — the same, many envelopes per request, reporting how
-  many were queued and rejected.
+- `POST /v1/events/batch` — the same, many envelopes per request under `events`.
+  The `202` lists the `queued` file names and the `rejected` envelopes, each with
+  its `index` in the request, a `reason` and the `status` the single route would
+  have answered: `422` when the envelope itself is refused, `500` when the
+  service could not write it and sending it again can work.
 - `DELETE /v1/events/{id}` — visibility deletion, not erasure (`admin`). Chapter 3
   explains exactly what it does and does not remove.
 
@@ -373,7 +378,7 @@ The service reads its configuration from the environment, all of it optional:
 | `MEMOIRE_FAILED_TTL_DAYS` | `30` | how long failed queue files are kept; `0` disables the reap |
 | `MEMOIRE_FORWARD_URL` | unset | remote hub URL for forward mode |
 | `MEMOIRE_FORWARD_TOKEN_FILE` | `$MEMOIRE_HOME/forward-token` | the hub token, kept separate from this machine's own |
-| `MEMOIRE_FORWARD_PRIORITY_ADAPTERS` | `claude-code` | adapters forwarded ahead of any backlog; empty disables |
+| `MEMOIRE_FORWARD_PRIORITY_ADAPTERS` | `claude-code,codex-cli.live` | adapters forwarded ahead of any backlog; `<adapter>.live` names only what a capture trigger queued; empty disables |
 | `MEMOIRE_SKEW_ALERT_SECONDS` | `60` | clock-skew alert threshold; `0` disables |
 | `MEMOIRE_CAPTURE` | on | `off` is the session-level capture kill switch |
 | `MEMOIRE_TOKEN_FILE` | `$MEMOIRE_HOME/token` | the bearer the hooks and the MCP server present |

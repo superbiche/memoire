@@ -13,12 +13,12 @@ sig = "df640e5f70e67c17"
 [[bindings]]
 doc = "AGENTS.md"
 target = "services/api/internal/queuewriter/queuewriter.go"
-sig = "ad018002df72fed4"
+sig = "1a42975cd45dee48"
 
 [[bindings]]
 doc = "AGENTS.md"
 target = "services/api/internal/server/server.go#New"
-sig = "35fa0de0f3b2704f"
+sig = "870831846750345b"
 
 [[bindings]]
 doc = "docs/ARCHITECTURE.md"
@@ -48,7 +48,7 @@ sig = "f289b25e8bcd809f"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "services/api/internal/server/server.go"
-sig = "a9c954d5c73e16d1"
+sig = "63709ba0ad8ee340"
 
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"

@@ -113,6 +113,11 @@
     },
     {
       "method": "GET",
+      "path": "/v1/liveness",
+      "auth": "exempt"
+    },
+    {
+      "method": "GET",
       "path": "/v1/observations",
       "auth": "read"
     },
