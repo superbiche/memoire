@@ -130,12 +130,13 @@ usage() {
 # Escape a value for a single-quoted SQL string literal.
 sqlit() { local s=${1//\'/\'\'}; printf '%s' "$s"; }
 
-# Strip trailing slashes from a path (keep a lone "/"), as the resolver does:
-# stored cwds carry none, so a path that keeps one matches nothing.
-trim_slashes() {
-  local p="$1"
-  while [[ "$p" == */ && "$p" != "/" ]]; do p="${p%/}"; done
-  printf '%s' "$p"
+# Strip trailing slashes from the path in a variable (keep a lone "/"), as the
+# resolver does: stored cwds carry none, so a path that keeps one matches
+# nothing. In place: $(...) would also strip a trailing newline, and the path
+# of another directory would come out.
+trim_slashes() { # <variable name>
+  local -n _path="$1"
+  while [[ "$_path" == */ && "$_path" != "/" ]]; do _path="${_path%/}"; done
 }
 
 # True when a path without trailing slashes has an empty, '.' or '..' component.
@@ -151,12 +152,29 @@ not_normalized() {
 # like /home/a/bc for prefix /home/a/b. Uses SQL length()/substr so char counts
 # stay consistent with the stored text.
 events_where() {
-  local p; p="$(sqlit "$1")"
+  # A newline is spelled char(10): the statement stays on one line, and the
+  # sqlite3 shell drops a carriage return at the end of an input line.
+  local p=${1//\'/\'\'}; p=${p//$'\n'/"'||char(10)||'"}
   printf "cwd IS NOT NULL AND (cwd = '%s' OR substr(cwd,1,length('%s')+1) = '%s' || '/')" "$p" "$p" "$p"
 }
 
 # Read-only query (dry-run + verification reads).
 ro() { sqlite3 -readonly -batch -noheader "file:${DB}?mode=ro" "$@"; }
+
+# Read the registry paths once, for the checks and for the plan: REG_KEYS[i] and
+# REG_PATHS[i], in key order. NUL is the only character a path cannot hold: tabs
+# and newlines can be part of one, so they cannot separate the fields.
+declare -a REG_KEYS=() REG_PATHS=()
+load_registry_paths() {
+  local key p
+  while IFS= read -r -d '' key && IFS= read -r -d '' p; do
+    trim_slashes p
+    REG_KEYS+=("$key"); REG_PATHS+=("$p")
+  done < <(jq -j '
+    def field: tostring | if any(explode[]; . == 0) then error("NUL character in a key or path") else "\(.)\u0000" end;
+    .projects as $all | $all | keys[] as $k | $all[$k].paths[]? // empty | ($k | field), field' "$PLAN_FILE")
+  wait "$!" || die "cannot read the paths of every entry: $PLAN_FILE"
+}
 
 has_table() {
   [[ "$(ro "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='$1';")" == "1" ]]
@@ -182,7 +200,7 @@ if [[ -n "$FROM_PATH" || -n "$TO_ID" ]]; then
   [[ -n "$FROM_PATH" && -n "$TO_ID" ]] || die "--from-path requires --to"
   [[ -n "$PLAN_FILE" ]] && die "--from-path and --plan are mutually exclusive"
   [[ "$FROM_PATH" == /* ]] || die "--from-path must be an absolute path"
-  FROM_PATH="$(trim_slashes "$FROM_PATH")"
+  trim_slashes FROM_PATH
   # `/` makes the descendant predicate compare against '//', which no cwd
   # matches: the run moves nothing and its residual check still reads 0. A
   # one-component path is a system directory, not a project.
@@ -202,14 +220,16 @@ elif [[ -n "$PLAN_FILE" ]]; then
   # would say nothing about it. The resolver compares registry paths as they are
   # written, so the entry is dead for new captures too: fix the registry rather
   # than guess here what the path meant.
+  load_registry_paths
   bad_paths=""
-  while IFS=$'\t' read -r key p; do
-    p="$(trim_slashes "$p")"
+  for i in "${!REG_PATHS[@]}"; do
+    p="${REG_PATHS[i]}"
     if [[ "$p" != /* ]]; then why="not an absolute path"
     elif not_normalized "$p"; then why="not a normalized path (empty, '.' or '..' component)"
     else continue; fi
-    bad_paths+=$'\n'"  ${key}: '${p}': ${why}"
-  done < <(jq -r '.projects | to_entries[] | .key as $k | .value.paths[]? // empty | "\($k)\t\(.)"' "$PLAN_FILE")
+    # @Q: quoted, and a control character shows as $'\t'.
+    bad_paths+=$'\n'"  ${REG_KEYS[i]}: ${p@Q}: ${why}"
+  done
   [[ -z "$bad_paths" ]] || die "--plan ${PLAN_FILE} refused: registry path(s) that match no stored cwd:${bad_paths}"
 else
   die "need --from-path <p> --to <id>, or --plan <registry.json>"
@@ -266,7 +286,8 @@ SQL
   n_se="$(sed -n '2p' <<<"$counts")"
   n_ob="$(sed -n '3p' <<<"$counts")"
 
-  printf '\n-- path %s  ->  %s\n' "$path" "$id"
+  local shown="$path"; [[ "$path" != *[[:cntrl:]]* ]] || shown="${path@Q}"
+  printf '\n-- path %s  ->  %s\n' "$shown" "$id"
   printf '   events        (cwd component-boundary match) : %s\n' "${n_ev:-0}"
   printf '   sessions      (via session_id join)          : %s\n' "${n_se:-0}"
   printf '   observations  (via session_id join)          : %s\n' "${n_ob:-0}"
@@ -430,18 +451,10 @@ elif [[ "$MODE" == "plan" ]]; then
   # counted under BOTH its broad and specific entries; final attribution is the
   # most specific prefix.
   printf '\n[plan] path updates ordered broad -> specific (longest prefix wins)\n'
-  PAIRS=()
-  for key in "${KEYS[@]}"; do
-    mapfile -t paths < <(jq -r --arg k "$key" '.projects[$k].paths[]? // empty' "$PLAN_FILE")
-    for p in "${paths[@]}"; do
-      # Before the length is taken: it decides broad -> specific.
-      p="$(trim_slashes "$p")"
-      [[ -n "$p" ]] && PAIRS+=("${#p}"$'\t'"$p"$'\t'"$key")
-    done
-  done
-  while IFS=$'\t' read -r _len p key; do
-    [[ -n "$p" ]] && process_path "$p" "$key"
-  done < <(printf '%s\n' "${PAIRS[@]}" | LC_ALL=C sort -n -t$'\t' -k1,1 -k2,2)
+  # Only numbers are sorted: a path never crosses a line-based tool.
+  while read -r _len i; do
+    process_path "${REG_PATHS[i]}" "${REG_KEYS[i]}"
+  done < <(for i in "${!REG_PATHS[@]}"; do printf '%s %s\n' "${#REG_PATHS[i]}" "$i"; done | sort -n -k1,1 -k2,2)
 
   for key in "${KEYS[@]}"; do
     display="$(jq -r --arg k "$key" '.projects[$k].display // $k' "$PLAN_FILE")"

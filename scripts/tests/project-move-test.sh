@@ -509,10 +509,59 @@ done
 path_registry "$TMP/norm.json" /srv/foo/bar /srv//foo/bar /home/ops/foo '~/foo'
 plan_refused "mixed registry" "$TMP/norm.json"
 check "mixed registry: entries named" "p2;p4;" "$(sed -n "s/^  \(p[0-9]*\): .*/\1/p" <<<"$out" | tr '\n' ';')"
+#     A tab or a newline is part of the path: a leading one is not stripped, and
+#     one path is one line of the refusal. The refusal comes before the store is
+#     opened.
+no_store_refused() { # <registry> <want after "registry path(s) that match no stored cwd:">
+  local rc
+  out="$(bash "$SCRIPT" --db "$TMP/no-such.db" --plan "$1" 2>&1)" && rc=0 || rc=$?
+  check "$2: exit" 2 "$rc"
+  check "$2: refusal" "$2" "$(sed 1d <<<"$out")"
+  grep -q 'refused: registry path(s) that match no stored cwd:$' <<<"$out" || fail "$2: no refusal: $out"
+}
+path_registry "$TMP/norm.json" $'\t/srv/foo'
+plan_refused "leading tab" "$TMP/norm.json"
+no_store_refused "$TMP/norm.json" "  p1: \$'\\t/srv/foo': not an absolute path"
+path_registry "$TMP/norm.json" $'\n/srv/foo'
+no_store_refused "$TMP/norm.json" "  p1: \$'\\n/srv/foo': not an absolute path"
+path_registry "$TMP/norm.json" /srv/foo $'/srv//foo\nbar' $'/srv/foo\nbar'
+no_store_refused "$TMP/norm.json" "  p2: \$'/srv//foo\\nbar': not a normalized path (empty, '.' or '..' component)"
+#     An entry that cannot be read refuses the plan of the others too.
+for broken in '{"projects":{"p1":"x","p2":{"paths":["/srv/foo/bar"]}}}' '{"projects":{"p1":{"paths":["/srv/foo\u0000/x","/srv/foo/bar"]}}}'; do
+  printf '%s' "$broken" > "$TMP/norm.json"
+  out="$(bash "$SCRIPT" --db "$NORM" --plan "$TMP/norm.json" 2>&1)" && rc=0 || rc=$?
+  check "unreadable entry: exit" 2 "$rc"
+  grep -q 'cannot read the paths of every entry' <<<"$out" || fail "unreadable entry: no refusal: $out"
+done
 [[ "$(sqlite3 "$NORM" .dump | sha256sum)" == "$norm_before" ]] || fail "a refused plan wrote to the store"
 #     Dots inside a component are ordinary characters.
 path_registry "$TMP/norm.json" /srv/foo/bar /srv/.foo /srv/foo..bar /srv/... '/srv/~foo'
 out="$(bash "$SCRIPT" --db "$NORM" --plan "$TMP/norm.json")" || fail "normalized paths: dry-run failed"
 grep -A1 -F -- '-- path /srv/foo/bar  ->  p1' <<<"$out" | grep -q ': 1$' || fail "normalized paths: /srv/foo/bar must match its event"
+#     A normalized path that holds a tab or a newline takes its own events and
+#     those of its directory, never the events of the path before the newline.
+sqlite3 "$NORM" <<'SQL'
+INSERT INTO events(idempotency_key,session_id,project,source_adapter,event_type,cwd,payload_json,occurred_at_epoch,received_at_epoch) VALUES
+ ('c0','s_c0','old','cc','x','/srv/foo','{}',1040,1040),
+ ('c1','s_c1','old','cc','x','/srv/foo'||char(10)||'bar','{}',1041,1041),
+ ('c2','s_c2','old','cc','x','/srv/foo'||char(10)||'bar/sub','{}',1042,1042),
+ ('c3','s_c3','old','cc','x','/srv/foo'||char(9)||'bar','{}',1043,1043),
+ ('c4','s_c4','old','cc','x','/srv/foo'||char(10),'{}',1044,1044),
+ ('c5','s_c5','old','cc','x','/srv/foo'||char(13,10)||'bar','{}',1045,1045),
+ ('c6','s_c6','old','cc','x','bar','{}',1046,1046);
+SQL
+C_KEYED="SELECT idempotency_key, project FROM events WHERE idempotency_key GLOB 'c[0-9]' ORDER BY 1;"
+path_registry "$TMP/norm.json" $'/srv/foo\nbar' $'/srv/foo\tbar' $'/srv/foo\n' $'/srv/foo\r\nbar/'
+cp "$NORM" "$TMP/ctl-plan.db"
+out="$(move "$TMP/ctl-plan.db" --plan "$TMP/norm.json")" || fail "control characters: apply failed: $out"
+check "control characters: one path block per registry path" \
+  "\$'/srv/foo\\n' -> p3;\$'/srv/foo\\nbar' -> p1;\$'/srv/foo\\tbar' -> p2;\$'/srv/foo\\r\\nbar' -> p4;" \
+  "$(sed -n 's/^-- path \(.*\)  ->  \(.*\)/\1 -> \2/p' <<<"$out" | tr '\n' ';')"
+check "control characters: each path takes its own events only" \
+  "c0|old;c1|p1;c2|p1;c3|p2;c4|p3;c5|p4;c6|old;" "$(q "$TMP/ctl-plan.db" "$C_KEYED")"
+cp "$NORM" "$TMP/ctl-path.db"
+move "$TMP/ctl-path.db" --from-path $'/srv/foo\n' --to moved >/dev/null || fail "trailing newline: --from-path failed"
+check "trailing newline: --from-path takes its own events only" \
+  "c0|old;c1|old;c2|old;c3|old;c4|moved;c5|old;c6|old;" "$(q "$TMP/ctl-path.db" "$C_KEYED")"
 
-echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key, trailing slashes, non-normalized registry paths"
+echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key, trailing slashes, non-normalized registry paths, control characters in paths"
