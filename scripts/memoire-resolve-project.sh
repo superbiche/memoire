@@ -27,7 +27,9 @@ set -uo pipefail
 #      not a runtime git check — a freshly created, not-yet-committed
 #      `.memoire` must take effect immediately (the ask-flow depends on it).
 #   3. longest real path-prefix match over every entry's `paths` (registry,
-#      demoted by liaison:D239 to history + scratch patterns)
+#      demoted by liaison:D239 to history + scratch patterns). Trailing slashes
+#      of a registry path do not count (`/srv/foo///` is `/srv/foo`); `/` stays
+#      `/` and matches the root directory alone, never every path.
 #   4. basename fallback  (house convention: capture must NEVER break)
 #
 # `.memoire` file format (small, hand-editable, YAML-shaped lines):
@@ -230,13 +232,18 @@ _mrp_resolve_core() {
   then
     local hit
     hit="$(jq -r --arg d "$dir" '
+      # The registry side of _mrp_trim_slashes: $dir has no trailing slash, so a
+      # path that kept one would match nothing.
+      def trim_slashes: if endswith("/") and . != "/" then .[:-1] | trim_slashes else . end;
       [ .projects | to_entries[] as $e
-        | ($e.value.paths // [])[] as $p
+        | ($e.value.paths // [])[] | strings as $written
+        | ($written | trim_slashes) as $p
         # real path-prefix: exact dir, or a component-boundary descendant.
         # "/home/a/b" matches "/home/a/b" and "/home/a/b/c", never "/home/a/bc".
         | select($d == $p or ($d | startswith($p + "/")))
-        | {id: $e.key, p: $p, plen: ($p | length)} ]
-      | if length > 0 then (max_by(.plen) | "\(.id)\t\(.p)") else empty end
+        | {id: $e.key, p: $p, plen: ($p | length), exact: ($p == $written)} ]
+      # Two entries for one directory: the one written without a slash wins.
+      | if length > 0 then (max_by([.plen, .exact]) | "\(.id)\t\(.p)") else empty end
     ' "$MEMOIRE_PROJECTS_REGISTRY" 2>/dev/null)" || hit=""
     if [[ -n "$hit" ]]; then
       MRP_KEY="${hit%%$'\t'*}" MRP_ROOT="${hit#*$'\t'}" MRP_SOURCE="registry"

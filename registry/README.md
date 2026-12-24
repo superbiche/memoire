@@ -54,7 +54,9 @@ observations injected into a personal project because both keyed on basename
 
 - **`display`** is the name a reader sees; it stays equal to the old
   basename-derived key, so nothing about the UI changes — only the routing does.
-- **`paths`** are absolute directory prefixes. A project may own several: nested
+- **`paths`** are absolute directory prefixes, normalized (no `//`, `.` or `..`
+  component). Trailing slashes do not count: `/srv/foo/` is `/srv/foo`. `/` is the
+  root directory alone, not a prefix of every path. A project may own several: nested
   homes (`.../cctime` + `.../.claude/tools/cctime`), and old-home prefixes
   (`~/Sites/...`, `~/DevOps/...`) folded in so re-keyed/backfilled events land on
   the current id. In this seed, old-home prefixes are **proposed

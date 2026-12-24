@@ -218,8 +218,8 @@ elif [[ -n "$PLAN_FILE" ]]; then
     || die "registry has no .projects object: $PLAN_FILE"
   # Same rule as --from-path: such a path would match no event, and the plan
   # would say nothing about it. The resolver compares registry paths as they are
-  # written, so the entry is dead for new captures too: fix the registry rather
-  # than guess here what the path meant.
+  # written (trailing slashes apart, trimmed there as here), so the entry is dead
+  # for new captures too: fix the registry rather than guess what the path meant.
   load_registry_paths
   bad_paths=""
   for i in "${!REG_PATHS[@]}"; do

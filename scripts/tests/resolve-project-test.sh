@@ -105,6 +105,57 @@ GOT="$(bash -c 'source "$1"; memoire_resolve_project "$2"' _ "$SCRIPT" "$DEV/per
 [[ "$GOT" == "cctime" ]] || fail "sourceable: got '$GOT'"
 echo "ok: sourceable -> $GOT"
 
+## ---- trailing slashes in registry paths (Fibery #3669) ----
+# Fixture paths that exist nowhere: the resolver compares text, and the walk-up
+# meets no .memoire file above them.
+
+SLASH="$TMP/slash.json"
+slash_expect() { # <desc> <key> <root> <source> <dir>
+  local got
+  got="$(MEMOIRE_PROJECTS_REGISTRY="$SLASH" "$SCRIPT" --verbose "$5")"
+  [[ "$got" == "$2"$'\t'"$3"$'\t'"$4" ]] || fail "$1: expected '$2 $3 $4' for $5, got '$got'"
+  echo "ok: $1 -> $got"
+}
+for form in /srv/foo /srv/foo/ /srv/foo// /srv/foo///; do
+  printf '{"projects":{"foo-key":{"paths":["%s"]}}}\n' "$form" > "$SLASH"
+  # The root is the trimmed path: the server compares (project, root) pairs.
+  slash_expect "registry $form, the directory"      foo-key /srv/foo registry /srv/foo
+  slash_expect "registry $form, a slash in the cwd" foo-key /srv/foo registry /srv/foo/
+  slash_expect "registry $form, a descendant"       foo-key /srv/foo registry /srv/foo/deep/er
+  slash_expect "registry $form, a sibling"          foobar  /srv/foobar basename /srv/foobar
+  slash_expect "registry $form, under a sibling"    x       /srv/foobar/x basename /srv/foobar/x
+  slash_expect "registry $form, the parent"         srv     /srv basename /srv
+done
+
+# The root stays the root: it matches itself and is not a catch-all.
+for form in / // ///; do
+  printf '{"projects":{"root-key":{"paths":["%s"]}}}\n' "$form" > "$SLASH"
+  slash_expect "registry $form, the root"          root-key / registry /
+  slash_expect "registry $form, another directory" foo /srv/foo basename /srv/foo
+done
+
+# The longest path wins by its trimmed length, not by the slashes it carries.
+echo '{"projects":{"nested":{"paths":["/srv/foo/bar"]},"broad":{"paths":["/srv/foo////////////"]}}}' > "$SLASH"
+slash_expect "nested entry beats a longer spelling of the broad one" nested /srv/foo/bar registry /srv/foo/bar/x
+slash_expect "broad entry keeps the rest"                            broad  /srv/foo registry /srv/foo/baz
+
+# Two entries for one directory: the one that matched before still does.
+for order in '"plain":{"paths":["/srv/foo"]},"slashed":{"paths":["/srv/foo/"]}' '"slashed":{"paths":["/srv/foo/"]},"plain":{"paths":["/srv/foo"]}'; do
+  echo "{\"projects\":{$order}}" > "$SLASH"
+  slash_expect "duplicate directory, ${order%%:*} first" plain /srv/foo registry /srv/foo/x
+done
+
+# A path that is not a string is skipped: the other entries still resolve.
+echo '{"projects":{"odd":{"paths":[null,7]},"foo-key":{"paths":["/srv/foo/"]}}}' > "$SLASH"
+slash_expect "non-string path skipped"          foo-key /srv/foo registry /srv/foo
+slash_expect "non-string path is no catch-all"  other /srv/other basename /srv/other
+
+# A symlink is not followed on either side: the text as given decides.
+mkdir -p "$TMP/real/proj"; ln -s "$TMP/real/proj" "$TMP/link"
+printf '{"projects":{"link-key":{"paths":["%s/link/"]}}}\n' "$TMP" > "$SLASH"
+slash_expect "symlink spelled as in the registry" link-key "$TMP/link" registry "$TMP/link/"
+slash_expect "target of the symlink"              proj "$TMP/real/proj" basename "$TMP/real/proj"
+
 ## ---- liaison:D239 `.memoire` walk-up ----
 
 # Repo with a .memoire whose key differs from both registry and basename.
