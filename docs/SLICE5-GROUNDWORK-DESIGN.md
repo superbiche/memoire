@@ -99,8 +99,8 @@ future migrations land as schema/ + schema-pg/ twins (D157).
   THE flip-builder — the cutover database is rebuilt by a fresh
   clean-slate copy inside the window (D159). Also carries everything
   replay structurally cannot reconstruct: curated observation states,
-  review log, derivation runs, source links, credentials, audit,
-  project identity.
+  review log, triage suggestions, usage verdicts, derivation runs,
+  source links, credentials, audit, project identity.
 - REPLAY lane (events + raw observations + sessions): from raw/ custody
   through NormalizeEnvelope-equivalent ingest — the ground-truth-proving
   lane the handoff mandates; idempotent. Roles: standing-shadow

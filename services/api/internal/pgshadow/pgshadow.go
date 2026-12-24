@@ -95,6 +95,10 @@ type tableSpec struct {
 	identityCol string
 }
 
+// copyTables lists every table of the applied schema/ chain except
+// schema_version (each engine numbers its own); copy_tables_test.go fails when
+// a migration adds a table or column that is missing here. Rows are copied in
+// this order, events and observations before the tables that point at them.
 var copyTables = []tableSpec{
 	{"sessions", []string{"session_id", "project", "client", "started_at_epoch", "ended_at_epoch", "principal_id", "meta_json"}, ""},
 	{"events", []string{"id", "idempotency_key", "session_id", "content_session_id", "project", "source_adapter", "source_event_id", "event_type", "cwd", "payload_json", "text", "occurred_at_epoch", "received_at_epoch", "deleted_at_epoch", "principal_id", "credential_id", "request_id", "meta_json"}, "id"},
@@ -108,6 +112,8 @@ var copyTables = []tableSpec{
 	{"project_identity_alerts", []string{"project", "root", "known_root", "source", "first_seen_epoch", "last_seen_epoch", "event_count"}, ""},
 	{"derive_intents", []string{"project", "session_id", "first_notified_epoch", "last_notified_epoch", "notify_count", "completed_at_epoch", "completed_run_id", "latency_seconds"}, ""},
 	{"run_input_events", []string{"run_id", "event_id"}, ""},
+	{"observation_triage_suggestions", []string{"id", "observation_id", "stage", "prompt_version", "model", "actor", "suggested_verdict", "reason_genre", "reason_text", "arm", "created_at_epoch", "confidence"}, "id"},
+	{"observation_usage", []string{"id", "observation_id", "event_id", "session_id", "project", "verdict", "reason", "occurred_at_epoch"}, "id"},
 }
 
 const copyBatch = 500
@@ -567,6 +573,12 @@ var copyChecks = []parityCheck{
 		completed_run_id IS NULL, COALESCE(completed_run_id,''),
 		latency_seconds IS NULL, COALESCE(latency_seconds,0) FROM derive_intents`},
 	{name: "run_input_events", sqliteQ: `SELECT run_id, event_id FROM run_input_events`},
+	{name: "observation_triage_suggestions", sqliteQ: `SELECT id, observation_id, stage, prompt_version, model,
+		actor, suggested_verdict, reason_genre IS NULL, COALESCE(reason_genre,''),
+		reason_text IS NULL, COALESCE(reason_text,''), arm IS NULL, COALESCE(arm,''), created_at_epoch,
+		confidence IS NULL, COALESCE(confidence,0) FROM observation_triage_suggestions`},
+	{name: "observation_usage", sqliteQ: `SELECT id, observation_id, event_id, session_id, project, verdict,
+		reason IS NULL, COALESCE(reason,''), occurred_at_epoch FROM observation_usage`},
 }
 
 var replayChecks = []parityCheck{
