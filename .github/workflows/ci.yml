@@ -32,6 +32,10 @@ jobs:
           go-version-file: go.work
           cache: false
 
+      # `make test` runs both again; here they fail before the long steps.
+      - name: Go formatting and schema parity
+        run: make fmt-check schema-parity
+
       # `make test` builds the UI (npm ci + vite) before the Go suites.
       - name: Set up Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

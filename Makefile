@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 
-.PHONY: check githooks test-core test-ops ops-image pg-shadow-up pg-shadow-down pg-copy pg-replay pg-diff dev derive test smoke check-health restart-smoke codex-capture-smoke codex-rollout-capture-test opencode-capture-test acpx-capture-test muse-capture-test coverage coverage-check qwen-rollout-smoke redaction-smoke claude-capture-smoke build ui quadlet-image quadlet-install quadlet-start quadlet-rebuild quadlet-stop quadlet-status quadlet-health fmt dist dist-sign dist-check
+.PHONY: check githooks test-core test-ops ops-image pg-shadow-up pg-shadow-down pg-copy pg-replay pg-diff dev derive test smoke check-health restart-smoke codex-capture-smoke codex-rollout-capture-test opencode-capture-test acpx-capture-test muse-capture-test coverage coverage-check qwen-rollout-smoke redaction-smoke claude-capture-smoke build ui quadlet-image quadlet-install quadlet-start quadlet-rebuild quadlet-stop quadlet-status quadlet-health fmt fmt-check schema-parity dist dist-sign dist-check
 
 GO_TAGS := sqlite_fts5
 # Build-stamp (MISSING #7): /v1/health reports the version the binary was
@@ -32,7 +32,7 @@ test-core test-ops: export MEMOIRE_PROJECTS_REGISTRY := /nonexistent/memoire-pro
 
 # go:embed all:dist needs a built (or at least present) dist; build the UI
 # once if it is missing so `go test` compiles on a fresh checkout.
-test: test-core test-ops
+test: fmt-check test-core test-ops
 
 # The owner gate (liaison HARNESS-PARITY.md § 3): the tests AND this machine's
 # observed capture coverage. Red while any route is a gap; CI runs `make test`
@@ -355,10 +355,26 @@ pg-diff:
 # postgres leg creates and drops a throwaway database on the local shadow.
 # Not part of `make test` (needs podman).
 test-pg: pg-shadow-up
-	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags 'sqlite_fts5' -run 'TestEnginePairConformance|TestPGCollation|TestPGLocaleProvider|TestPGMigrateLock|TestBM25' ./services/api/internal/db/ -count=1 -v
+	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags 'sqlite_fts5' -run 'TestEnginePairConformance|TestPGSchemaTwin|TestPGCollation|TestPGLocaleProvider|TestPGMigrateLock|TestBM25' ./services/api/internal/db/ -count=1 -v
 	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags 'sqlite_fts5' ./services/api/internal/pgshadow/ -count=1
 	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags 'sqlite_fts5' -run 'TestPG' ./services/api/internal/purge/ -count=1 -v
 	@MEMOIRE_TEST_PG_URL="$$(./scripts/pg-shadow.sh url --unsafe)" go test -tags 'sqlite_fts5' ./services/api/internal/redactderived/ ./services/api/cmd/redactderived/ -count=1
 
+# Every Go file of the checkout, new ones included: tests/ holds Go outside the
+# go.work modules, and ignored trees (node_modules, tmp) are not ours to format.
+LIST_GO_FILES = git ls-files -co --exclude-standard -- '*.go'
+
 fmt:
-	gofmt -w services/api
+	gofmt -w $$($(LIST_GO_FILES))
+
+fmt-check:
+	@files="$$($(LIST_GO_FILES))"; \
+	test -n "$$files" || { echo "fmt-check: no Go file listed; run it in a git checkout" >&2; exit 1; }; \
+	drift="$$(gofmt -l $$files)" || exit 1; \
+	test -z "$$drift" || { printf 'fmt-check: not gofmt-formatted, run make fmt:\n%s\n' "$$drift" >&2; exit 1; }
+
+# Twin discipline of schema/ and schema-pg/ (schema/README.md): numbering,
+# schema_version seeds and pairing, from the files alone. `make test` runs it
+# too; `make test-pg` compares the resulting catalogs on both engines.
+schema-parity:
+	go test -tags '$(GO_TAGS)' -run 'TestSchemaTwin' ./services/api/internal/db/ -count=1

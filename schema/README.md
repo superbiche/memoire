@@ -33,3 +33,18 @@ Forbidden:
   allowed, per the carve-out above)
 - data-deleting repair migrations
 
+## PostgreSQL Twin
+
+Every migration lands in both `schema/` and `schema-pg/`, under the same name.
+`schema-pg/0001_baseline.sql` covers `schema/0001` to `schema/0012`; after it,
+`schema/` number N pairs with `schema-pg/` number N - 11 (`0013` with `0002`).
+Each file inserts its own number into `schema_version`: a file without that
+seed is skipped silently. When one engine needs no change, its twin still
+exists and carries only the seed.
+
+- `make schema-parity` checks numbering, seeds and pairing without a database.
+  It is part of `make test`.
+- `make test-pg` applies both chains and compares columns, indexes, `CHECK`
+  value lists and triggers. Objects that exist on one engine by design are
+  listed in `services/api/internal/db/schema_twin_test.go`.
+
