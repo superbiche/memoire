@@ -43,7 +43,7 @@ sig = "b52452d887a8ef2a"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "scripts/memoire-inject-envelope.sh"
-sig = "9b0874762a13bb49"
+sig = "f289b25e8bcd809f"
 
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"

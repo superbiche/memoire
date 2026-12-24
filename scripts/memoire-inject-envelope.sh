@@ -41,7 +41,25 @@ DEADLINE_S="${MEMOIRE_INJECT_WRAPPER_TIMEOUT:-10}"
 [[ "$DEADLINE_S" =~ ^[1-9][0-9]*$ ]] || DEADLINE_S=10
 command -v timeout >/dev/null 2>&1 || exit 0
 
-CONTEXT="$(timeout -k 2 "$DEADLINE_S" "$INJECT" 2>/dev/null)" || CONTEXT=""
+# The command substitution below returns when the LAST holder of its pipe
+# closes it, not when the inner script dies, so the deadline must reach every
+# descendant. `timeout` alone does not guarantee that: uutils timeout (Ubuntu
+# 26) sends the -k KILL to its direct child only, and no timeout touches a
+# background child that outlives an inner script which exited by itself. So
+# timeout runs as the leader of its own process group (`set -m` gives one to
+# each background job) and the whole group is killed once timeout returns.
+# `<&0` keeps the hook JSON on the inner script's stdin.
+run_bounded() {
+  exec 2>/dev/null
+  set -m
+  timeout -k 2 "$DEADLINE_S" "$INJECT" <&0 &
+  local group=$! rc=0
+  wait "$group" || rc=$?
+  kill -KILL -- "-$group"
+  exit "$rc"
+}
+
+CONTEXT="$(run_bounded)" || CONTEXT=""
 [[ -n "$CONTEXT" ]] || exit 0
 
 printf '%s\n' "$CONTEXT" | jq -Rsc \

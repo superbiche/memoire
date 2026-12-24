@@ -519,8 +519,12 @@ Harness shape is adapted at the edge, never in the payload:
 Claude SessionStart JSON shape — qwen-code was measured to inject
 `hookSpecificOutput.additionalContext` and drop plain stdout. With injection off
 the inject script prints nothing and the wrapper prints nothing either, which is
-how qwen-code is told there is no additional context. opencode shells
-into the same script from its plugin; codex reuses it over its own hooks file.
+how qwen-code is told there is no additional context. The wrapper gives the
+inject script a deadline (`MEMOIRE_INJECT_WRAPPER_TIMEOUT`, default 10 s, then
+KILL after 2 s) and kills its whole process group when it ends, so no
+descendant can hold session start open; on a timeout it prints nothing.
+opencode shells into the same script from its plugin; codex reuses it over its
+own hooks file.
 Pi shells into it from `scripts/pi-extension/memoire.js` at the first prompt of
 a session and carries the output as the `memoire` section of the system prompt
 for every run of that session; the same extension captures the session live

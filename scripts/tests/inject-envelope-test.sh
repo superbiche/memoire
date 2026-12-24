@@ -9,7 +9,8 @@ set -euo pipefail
 # argv — a single argv entry caps at ~128 KiB on Linux), the payload must be
 # wrapped byte-identical (trailing newline preserved), empty inner output must
 # emit nothing, and a hung inner script must be bounded by the wrapper
-# deadline. The wrapper resolves its sibling inject script by its own
+# deadline, whatever its descendants do with the stdout pipe and whichever
+# `timeout` (GNU or uutils) is installed. The wrapper resolves its sibling inject script by its own
 # location, so each case copies the wrapper next to a stub inner script.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -85,5 +86,61 @@ OUT="$(printf '{"cwd":"/tmp/x"}' | MEMOIRE_INJECT_WRAPPER_TIMEOUT=0 "$WORK/junk/
 ELAPSED=$(( $(date +%s) - START ))
 [[ -z "$OUT" ]] || fail "junk: wrapper emitted output from a killed inner script"
 (( ELAPSED < 20 )) || fail "junk: deadline=0 not clamped, inner ran ${ELAPSED}s"
+
+# --- 5. a background child that keeps stdout open after the inner exits ------
+# No `timeout` implementation covers this one: the inner script is already
+# gone, only the pipe is still held. Its output must be delivered at once and
+# the child must not survive the wrapper.
+gone() { # gone <pidfile> — the recorded process is dead (or a zombie)
+  local pid state
+  pid="$(cat "$1")" || return 1
+  state="$(ps -o stat= -p "$pid" 2>/dev/null)" || return 0
+  [[ -z "$state" || "$state" == Z* ]]
+}
+stage holder
+cat > "$WORK/holder/memoire-inject-claude.sh" <<STUB
+#!/usr/bin/env bash
+cat
+( trap "" TERM; echo "\$BASHPID" > "$WORK/holder/pid"; exec sleep 30 ) &
+while [[ ! -s "$WORK/holder/pid" ]]; do sleep 0.05; done
+exit 0
+STUB
+chmod +x "$WORK/holder/memoire-inject-claude.sh"
+START="$(date +%s)"
+OUT="$(printf 'hook json' | "$WORK/holder/memoire-inject-envelope.sh")" \
+  || fail "holder: wrapper exited nonzero"
+ELAPSED=$(( $(date +%s) - START ))
+(( ELAPSED < 8 )) || fail "holder: wrapper took ${ELAPSED}s, a background child held the pipe"
+[[ "$(jq -r '.hookSpecificOutput.additionalContext' <<<"$OUT")" == "hook json" ]] \
+  || fail "holder: the hook JSON on stdin did not reach the inner script, or its output was lost: $OUT"
+gone "$WORK/holder/pid" || fail "holder: the background child survived the wrapper"
+
+# --- 6. a timeout that KILLs only its direct child (uutils, Ubuntu 26) -------
+# Stubbed, so the regression is caught on a GNU host too: the inner script and
+# its child both ignore TERM, and the child still holds the pipe after KILL.
+stage direct
+mkdir -p "$WORK/direct/bin"
+cat > "$WORK/direct/bin/timeout" <<'STUB'
+#!/usr/bin/env bash
+# timeout -k <kill_s> <deadline_s> <cmd>
+"$4" <&0 &
+sleep "$3"
+kill -KILL "$!"
+exit 137
+STUB
+cat > "$WORK/direct/memoire-inject-claude.sh" <<STUB
+#!/usr/bin/env bash
+trap "" TERM
+echo partial
+( echo "\$BASHPID" > "$WORK/direct/pid"; exec sleep 30 )
+STUB
+chmod +x "$WORK/direct/bin/timeout" "$WORK/direct/memoire-inject-claude.sh"
+START="$(date +%s)"
+OUT="$(printf '{"cwd":"/tmp/x"}' | PATH="$WORK/direct/bin:$PATH" MEMOIRE_INJECT_WRAPPER_TIMEOUT=1 "$WORK/direct/memoire-inject-envelope.sh")" \
+  || fail "direct: wrapper exited nonzero"
+ELAPSED=$(( $(date +%s) - START ))
+[[ -z "$OUT" ]] || fail "direct: wrapper emitted partial output from a timed-out inner script"
+(( ELAPSED < 10 )) || fail "direct: wrapper took ${ELAPSED}s, a grandchild held the pipe"
+gone "$WORK/direct/pid" || fail "direct: the grandchild survived the wrapper"
 
 echo "inject-envelope-test: OK"

@@ -10,12 +10,15 @@ on:
 permissions:
   contents: read
 
+# ubuntu-latest on purpose: since Ubuntu 26.04 it ships uutils coreutils while
+# maintainers run GNU, so CI is where the scripts meet the other `timeout`
+# (scripts/memoire-inject-envelope.sh kills the process group itself).
 jobs:
   # GitHub-hosted runners only, no secrets, read-only token (L0011 a31): this
   # workflow runs code from pull requests. Images are built from the private
   # side after these jobs succeed for a commit.
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
@@ -51,7 +54,7 @@ jobs:
   # PG legs skip (MEMOIRE_TEST_PG_URL unset) and green CI never actually
   # judged Postgres.
   test-pg:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
@@ -69,7 +72,7 @@ jobs:
   # generic shapes only. The maintainers' sensitive pattern set never enters
   # this repository; the pre-push hook applies it locally.
   secret-scan:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     env:
       GITLEAKS_VERSION: 8.30.1
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
