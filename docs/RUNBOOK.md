@@ -1870,6 +1870,32 @@ sum(increase(memoire_read_items_total{age=~"30d_90d|gt_90d"}[30d]))
   / sum(increase(memoire_read_items_total[30d]))
 ```
 
+## Search health probe
+
+`/metrics` carries `memoire_search_probe_ok`: `1` when the last probe search
+succeeded, `0` when it failed or took more than 5 seconds. The probe runs the
+query that `GET /v1/search` runs, on the engine in use, with a fixed word and a
+limit of one hit. No hits is a success, so an empty store reads `1`.
+
+A scrape starts the probe, and its result is kept for 60 seconds (`/metrics`
+itself for 15), so a break shows within about 75 seconds of scraping and the
+scrape rate does not change the load. The probe does not count in
+`memoire_read_requests_total`, and it never calls the embedding service.
+
+```promql
+memoire_search_probe_ok == 0
+```
+
+Give the alert a `for:` of a few minutes: one slow query on a busy database also
+reads `0`. Each failed probe writes one log line, `search probe failed`, with
+the engine, the SQLSTATE and the error. The probe tests the engine chosen at
+start: a hub restarted without a usable BM25 index searches through `tsvector`
+and the probe reads `1`, so alert on `memoire_search_engine_info` as well.
+
+A request whose token cannot be checked because the store failed gets a `500`
+`authentication failed` and one log line, `authentication lookup failed`, with
+the request id, the route and the error, never the token.
+
 ## Failed-queue TTL
 
 The in-process drainer reaps `queue/failed/` items (and their

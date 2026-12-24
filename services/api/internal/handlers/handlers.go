@@ -31,6 +31,9 @@ type Handler struct {
 	// metrics is the /metrics TTL cache for the two expensive series; a
 	// pointer so every by-value Handler copy shares the one cache.
 	metrics *metricsCache
+	// probe is the cached active search check behind memoire_search_probe_ok;
+	// a pointer for the same reason as metrics.
+	probe *searchProbe
 	// reads counts read routes and the age of what they return (L0009);
 	// a pointer for the same reason as metrics.
 	reads *readTelemetry
@@ -43,7 +46,7 @@ func New(cfg config.Config, store *db.Store, logger *slog.Logger) Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return Handler{cfg: cfg, store: store, logger: logger, metrics: newMetricsCache(store), reads: newReadTelemetry()}
+	return Handler{cfg: cfg, store: store, logger: logger, metrics: newMetricsCache(store), probe: newSearchProbe(store, logger), reads: newReadTelemetry()}
 }
 
 // healthStoreTimeout bounds EACH store read behind /v1/health. The liveness

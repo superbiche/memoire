@@ -324,10 +324,14 @@ underlying error is in the server log.
 stored content (D224). Among them are a counter of reads by route and by whether the
 request admitted raw records, and a counter of returned items by kind and by age
 bucket — the telemetry that L0009 added so that retention questions rest on
-evidence, and that L0010 used to decide what the read surface is for.
+evidence, and that L0010 used to decide what the read surface is for. It also
+carries `memoire_search_probe_ok`, the result of a search the service runs on
+itself at most once a minute: `1` when the search engine answered, `0` when it
+failed. An idle service gets few real searches, so without it a broken index
+stays unnoticed until somebody needs it.
 
 The alerts worth wiring, in rough order of usefulness: the service being
-unreachable; queue depth or age above a threshold (both matter — a queue that is
+unreachable; `memoire_search_probe_ok` at `0`; queue depth or age above a threshold (both matter — a queue that is
 small but old is a stalled drainer); a write stall during an active session; disk
 and inode pressure on the Memoire home; the snapshot job failing; and the daily
 smoke going red. `scripts/check-health.sh` bundles several of these with tunable
