@@ -32,14 +32,15 @@ base URL in a default local install is `http://127.0.0.1:37778`, set by
 
 ### Authentication and scopes
 
-Every request except health, readiness, metrics and the UI shell carries
+Every request except health, readiness, liveness, metrics and the UI shell carries
 `Authorization: Bearer <token>`. The local token lives in a file —
 `$MEMOIRE_HOME/token`, generated on first start if absent — and the server stores
 only its hash. Read-scope requests may alternatively pass the token as a `?token=`
 query parameter, which exists so that clients unable to set headers (a browser
-tab, a constrained hook) can still read. Four surfaces are unauthenticated:
-`GET /v1/health`, `GET /v1/readiness`, `GET /metrics` (Prometheus counters and
-gauges only, no stored content crosses it, D224) and the static `/ui/` shell.
+tab, a constrained hook) can still read. Five surfaces are unauthenticated:
+`GET /v1/health`, `GET /v1/readiness`, `GET /v1/liveness`, `GET /metrics`
+(Prometheus counters and gauges only, no stored content crosses it, D224) and the
+static `/ui/` shell.
 
 Three scopes exist, and a credential carries any subset of them:
 
@@ -86,7 +87,8 @@ answer to `curl` with nothing but a bearer token.
 - `GET /v1/sessions` and `GET /v1/sessions/{id}` — session listing and detail.
 - `GET /v1/stats` — exact store counts and write recency (a full-table count,
   heavy on a large store — not for probes).
-- `GET /v1/health`, `GET /v1/readiness`, `GET /metrics` — chapter 4.
+- `GET /v1/health`, `GET /v1/readiness`, `GET /v1/liveness`, `GET /metrics` —
+  chapter 4.
 
 Five of these — search (both methods), context, timeline, observation list and
 observation by id — carry the L0010 defaults, and they are the part of this

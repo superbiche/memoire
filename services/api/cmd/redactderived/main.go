@@ -4,8 +4,9 @@
 // memoire-redact-derived — apply the current redaction ruleset to the derived stores
 // (memoire:D144 residual; see internal/redactderived). DRY-RUN by default.
 // Apply is double-gated: --apply AND MEMOIRE_REDACT_DERIVED_APPLY=yes, and
-// refuses while a memoire-derive process is alive
-// (MEMOIRE_REDACT_DERIVED_SKIP_QUIESCE=yes for hermetic fixtures only).
+// refuses while a memoire-derive process is alive. The quiesce guard has no
+// environment bypass (hermetic tests substitute guardedProcessRunning
+// in-process).
 // Operator runbook: stop memoire.service around --apply so the drainer's
 // writes cannot queue behind the big IMMEDIATE transaction and poison.
 //
@@ -54,6 +55,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, "memoire-redact-derived:", err)
 		os.Exit(1)
 	}
+}
+
+// guardedProcessRunning reports the live process the SQLite engine's quiesce
+// guard watches, with the pgrep listing for stderr. It is a package variable
+// so hermetic tests can substitute it in-process; there is deliberately NO
+// environment override (an env bypass is reachable from an operator shell, a
+// test seam is not). Same seam as memoire-purge.
+var guardedProcessRunning = func() (proc string, listing []byte) {
+	const name = "memoire-derive"
+	out, err := exec.Command("pgrep", "-af", name).Output()
+	if err == nil && len(out) > 0 {
+		return name, out
+	}
+	return "", nil
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
@@ -126,12 +141,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 			if !hubQuiesced && opts.EventIDs == nil {
 				return errors.New("REFUSING --apply on Postgres: pass --i-have-quiesced-the-hub after quiescing the hub — no API or derive work against the store (RUNBOOK \"Re-sweep on the Postgres hub\")")
 			}
-		} else if os.Getenv("MEMOIRE_REDACT_DERIVED_SKIP_QUIESCE") != "yes" {
-			out, err := exec.Command("pgrep", "-af", "memoire-derive").Output()
-			if err == nil && len(out) > 0 {
-				fmt.Fprintf(stderr, "%s", out)
-				return errors.New("REFUSING --apply: a memoire-derive process is running — quiesce derivation first")
-			}
+		} else if proc, listing := guardedProcessRunning(); proc != "" {
+			fmt.Fprintf(stderr, "%s", listing)
+			return fmt.Errorf("REFUSING --apply: a %s process is running — quiesce derivation first", proc)
 		}
 	}
 
