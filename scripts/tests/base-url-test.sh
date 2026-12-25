@@ -16,6 +16,7 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/home/.memoire"
 echo test-token > "$T/home/.memoire/token"
+echo MEMOIRE_DB=/data/memoire.db > "$T/home/.memoire/db.env" # quadlet.sh refuses without it
 FAILS=0
 
 cat > "$T/bin/curl" <<'SH'

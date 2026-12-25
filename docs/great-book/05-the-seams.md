@@ -116,10 +116,10 @@ measurement lives on the receiving side.
 
 **The contracts.** Adapter names, event types, envelope keys and failure modes
 belong to the contract documents, and restating them here would be a defect
-rather than a service. Memoire's side of the echo is the evidence-adapter
-contract in its design documents; Liaison's counterpart is its evidence-echo
-contract. Both are in the private repositories; both state, in their own words,
-what survived the retirement.
+rather than a service. Memoire's side of the echo is
+`docs/LIAISON-EVIDENCE-CONTRACT.md`; Liaison's counterpart is its evidence-echo
+contract, in Liaison's own repository. Both state, in their own words, what
+survived the retirement.
 
 ## Caviar: the redaction core
 

@@ -1,6 +1,6 @@
 {
   "schema": "memoire-capture-lanes/1",
-  "doc": "Memoire's declaration of which capture lane serves each fleet harness (liaison docs/design/HARNESS-PARITY.md § 2, B1: the harness inventory resolves agents and commands to harnesses; Memoire owns the decision whether a route has a verified native capture lane). Keys are the canonical harness ids of ~/.agents/harnesses.json. `native` is the lane for sessions run on the harness itself: `hooks` (hook scripts on the harness settings surface), `rollout-sweep` / `store-sweep` (a systemd user timer sweeping the harness's own session store, gated by an env flag in ~/.memoire/capture-tick.env), `extension` (a payload file copied onto the harness), or `none` with `applicable` — `false` when the harness has no native session at all (the route is n/a with the reason), `true` when native sessions exist but no reader does (a GAP, never n/a: an unimplemented applicable route stays red until implemented or covered by a filed upstream request). `acpx` names the lane for sessions driven through acpx: `boundaries` when the native lane already captures the turns (the journal adds prompt/result boundaries only), `journal` when the acpx journal is the only record (full capture). scripts/memoire-coverage.py validates every lane live and publishes ~/.agents/coverage/memoire.json; scripts/memoire-capture-acpx.sh derives boundaries-only mode from `acpx: boundaries` through the inventory's agent ownership — the former NATIVE_ADAPTERS shell list is gone.",
+  "doc": "Memoire's declaration of which capture lane serves each fleet harness (liaison docs/design/HARNESS-PARITY.md § 2, B1: the harness inventory resolves agents and commands to harnesses; Memoire owns the decision whether a route has a verified native capture lane). Keys are the canonical harness ids of ~/.agents/harnesses.json. `native` is the lane for sessions run on the harness itself: `hooks` (hook scripts on the harness settings surface), `rollout-sweep` / `store-sweep` (a systemd user timer sweeping the harness's own session store, gated by an env flag in ~/.memoire/capture-tick.env), `extension` (a payload file copied onto the harness), or `none` with `applicable` — `false` when the harness has no native session at all (the route is n/a with the reason), `true` when native sessions exist but no reader does (a GAP, never n/a: an unimplemented applicable route stays red until implemented or covered by a filed upstream request). `acpx` names the lane for sessions driven through acpx: `boundaries` when the native lane already captures the turns (the journal adds prompt/result boundaries only), `journal` when the acpx journal is the only record (full capture). scripts/memoire-coverage.py validates every lane live and publishes ~/.agents/coverage/memoire.json; scripts/memoire-capture-acpx.sh derives boundaries-only mode from `acpx: boundaries` through the inventory's agent ownership — the former NATIVE_ADAPTERS shell list is gone. `roles` holds what Memoire decides about the other surfaces it owns (memoire.attribute, memoire.derive-trigger, memoire.subagent-context) on a harness that does not wire them: `applicable: false` when the role cannot exist there (n/a, with the reason), `true` when it could and is not built (a GAP, with what is missing). A role that is wired is not listed: it is observed, never declared.",
   "harnesses": {
     "cc": {
       "native": {
@@ -30,7 +30,17 @@
         ],
         "doc": "rollout JSONL sweep under ~/.codex/sessions"
       },
-      "acpx": "boundaries"
+      "acpx": "boundaries",
+      "roles": {
+        "memoire.derive-trigger": {
+          "applicable": false,
+          "reason": "derivation is retired, so a session checkpoint has no intent to record; what is left of it, the capture of the last turns, is done by the rollout sweep"
+        },
+        "memoire.attribute": {
+          "applicable": true,
+          "reason": "not built: the attribution worker drives `claude --fork-session` only. Codex could answer from a fork (`codex exec fork`)"
+        }
+      }
     },
     "opencode": {
       "native": {
@@ -61,7 +71,21 @@
           "doc": "host-side sweep of Pi session files (agent sessions, the Conclave seat's store, caged workers' run directories) sharing the extension's cursor and keys; catches what the extension cannot see or reach"
         }
       },
-      "acpx": "boundaries"
+      "acpx": "boundaries",
+      "roles": {
+        "memoire.derive-trigger": {
+          "applicable": false,
+          "reason": "derivation is retired, so a session checkpoint has no intent to record; what is left of it, the capture of the last turns, is done by the extension on agent_settled and by the session sweep"
+        },
+        "memoire.attribute": {
+          "applicable": true,
+          "reason": "not built: the attribution worker drives `claude --fork-session` only. Pi could answer from a fork (`pi --fork`)"
+        },
+        "memoire.subagent-context": {
+          "applicable": true,
+          "reason": "not built: Pi itself has no sub-agent event, but the pi-subagents package starts children that name their parent session"
+        }
+      }
     },
     "antigravity": {
       "native": {
@@ -69,7 +93,21 @@
         "applicable": false,
         "reason": "Antigravity runs in the fleet only through acpx (isolated profile, no interactive CLI session store declared); the acpx journal is the record"
       },
-      "acpx": "journal"
+      "acpx": "journal",
+      "roles": {
+        "memoire.derive-trigger": {
+          "applicable": false,
+          "reason": "derivation is retired, so a session checkpoint has no intent to record; what is left of it, the capture of the last turns, is done by the acpx journal sweep"
+        },
+        "memoire.attribute": {
+          "applicable": true,
+          "reason": "not built: the attribution worker drives `claude --fork-session` only. `agy` can resume a conversation but lists no fork, and the question must not enter the conversation it is about"
+        },
+        "memoire.subagent-context": {
+          "applicable": true,
+          "reason": "not built: the documented hook events of Antigravity hold none for the start of a sub-agent"
+        }
+      }
     }
   },
   "acpx_lane": {

@@ -12,6 +12,18 @@ The service binds to `127.0.0.1:37778` on the host.
 
 The local always-on path uses a rootless Podman Quadlet unit. `compose.yml` stays the dev/smoke surface; Quadlet is the local user-session supervisor for the same container image.
 
+Say once which store the service opens, in `~/.memoire/db.env` (mode `0600`,
+since a PostgreSQL DSN carries a credential). For the SQLite file in
+`~/.memoire`:
+
+```bash
+(umask 077; mkdir -p ~/.memoire; echo MEMOIRE_DB=/data/memoire.db >> ~/.memoire/db.env)
+```
+
+Without a value there, `install`, `start` and `rebuild` refuse before they build,
+install or restart anything, and the service refuses to start: the unit lists
+the variables it needs in `MEMOIRE_REQUIRE_ENV`.
+
 ```bash
 make quadlet-start
 ```

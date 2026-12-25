@@ -383,3 +383,32 @@ func TestQueueLaneEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadRefusesAMissingRequiredVariable(t *testing.T) {
+	t.Setenv("MEMOIRE_HOME", t.TempDir())
+	t.Setenv("MEMOIRE_DB", "")
+	t.Setenv("MEMOIRE_FORWARD_URL", "http://hub.test:1/v1")
+	for list, missing := range map[string]string{
+		"":                               "",
+		" , ":                            "",
+		"MEMOIRE_FORWARD_URL":            "",
+		"MEMOIRE_DB":                     "MEMOIRE_DB",
+		"MEMOIRE_FORWARD_URL,MEMOIRE_DB": "MEMOIRE_DB",
+		" MEMOIRE_DB , MEMOIRE_NOT_SET ": "MEMOIRE_DB, MEMOIRE_NOT_SET",
+	} {
+		t.Setenv("MEMOIRE_REQUIRE_ENV", list)
+		_, err := Load()
+		if missing == "" {
+			if err != nil {
+				t.Errorf("MEMOIRE_REQUIRE_ENV=%q: %v", list, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "requires "+missing+" (") {
+			t.Errorf("MEMOIRE_REQUIRE_ENV=%q: want a refusal that names %s only, got %v", list, missing, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "hub.test") {
+			t.Errorf("the refusal shows a value: %v", err)
+		}
+	}
+}

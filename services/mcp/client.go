@@ -20,9 +20,29 @@ import (
 )
 
 type apiClient struct {
-	base         string
+	base string
+	*tokenSource
+	// hub is where a call goes when nothing listens on the default local
+	// address (hub.go). Nil when the environment names an address.
+	hub *hubFallback
+
+	http *http.Client
+}
+
+func newAPIClient(base, tokenFile string, tokenFromEnv bool, tokenPathErr string) *apiClient {
+	return &apiClient{
+		base:        base,
+		tokenSource: &tokenSource{tokenFile: tokenFile, tokenFromEnv: tokenFromEnv, tokenEnv: "MEMOIRE_TOKEN_FILE", tokenPathErr: tokenPathErr},
+		http:        &http.Client{Timeout: 5 * time.Second},
+	}
+}
+
+// tokenSource is the bearer token of ONE server: the file it comes from and
+// the value once read. A token never leaves for another server than its own.
+type tokenSource struct {
 	tokenFile    string
 	tokenFromEnv bool
+	tokenEnv     string // the variable that names another file
 	// tokenPathErr is a startup-time path-resolution failure (no home dir);
 	// carried here so it surfaces per-call instead of killing startup.
 	tokenPathErr string
@@ -30,18 +50,6 @@ type apiClient struct {
 	mu     sync.Mutex
 	token  string
 	warned bool
-
-	http *http.Client
-}
-
-func newAPIClient(base, tokenFile string, tokenFromEnv bool, tokenPathErr string) *apiClient {
-	return &apiClient{
-		base:         base,
-		tokenFile:    tokenFile,
-		tokenFromEnv: tokenFromEnv,
-		tokenPathErr: tokenPathErr,
-		http:         &http.Client{Timeout: 5 * time.Second},
-	}
 }
 
 // bearer returns the API token, reading tokenFile on first use and retrying
@@ -51,7 +59,7 @@ func newAPIClient(base, tokenFile string, tokenFromEnv bool, tokenPathErr string
 // inside a tool call. Failures name the path tried and how it was chosen, so
 // the error a harness shows is the diagnosis; the first failure is also
 // logged to stderr so launcher logs carry it.
-func (c *apiClient) bearer() (string, error) {
+func (c *tokenSource) bearer() (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.token != "" {
@@ -68,13 +76,13 @@ func (c *apiClient) bearer() (string, error) {
 	return c.token, nil
 }
 
-func (c *apiClient) loadTokenLocked() error {
+func (c *tokenSource) loadTokenLocked() error {
 	if c.tokenPathErr != "" {
 		return errors.New(c.tokenPathErr)
 	}
-	source := "default; set MEMOIRE_TOKEN_FILE to override"
+	source := fmt.Sprintf("default; set %s to override", c.tokenEnv)
 	if c.tokenFromEnv {
-		source = "from MEMOIRE_TOKEN_FILE"
+		source = "from " + c.tokenEnv
 	}
 	raw, err := os.ReadFile(c.tokenFile)
 	if err != nil {
@@ -130,7 +138,8 @@ type hitsResponse struct {
 }
 
 func (c *apiClient) get(path string, params url.Values, out any) error {
-	u := c.base + path
+	base, token := c.target()
+	u := base + path
 	if len(params) > 0 {
 		u += "?" + params.Encode()
 	}
@@ -138,7 +147,7 @@ func (c *apiClient) get(path string, params url.Values, out any) error {
 	if err != nil {
 		return err
 	}
-	return c.do(req, out)
+	return c.do(req, token, out)
 }
 
 func (c *apiClient) post(path string, body any, out any) error {
@@ -146,12 +155,13 @@ func (c *apiClient) post(path string, body any, out any) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, c.base+path, bytes.NewReader(payload))
+	base, token := c.target()
+	req, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	return c.do(req, out)
+	return c.do(req, token, out)
 }
 
 // httpStatusError carries the API status code so handlers can classify a
@@ -171,8 +181,8 @@ func isAuthRejection(err error) bool {
 		(he.status == http.StatusUnauthorized || he.status == http.StatusForbidden)
 }
 
-func (c *apiClient) do(req *http.Request, out any) error {
-	token, err := c.bearer()
+func (c *apiClient) do(req *http.Request, source *tokenSource, out any) error {
+	token, err := source.bearer()
 	if err != nil {
 		return fmt.Errorf("memoire auth: %v", err)
 	}

@@ -217,7 +217,28 @@ type QueuePaths struct {
 	Log      string
 }
 
+// requireDeclared refuses to start when a variable that the deployment lists in
+// MEMOIRE_REQUIRE_ENV (comma-separated names) is unset or blank. Every setting
+// has a default that suits a standalone install; a deployment that depends on
+// one says so here, because the default is then the wrong store or the wrong
+// hub, not a convenience. The message holds names, never values.
+func requireDeclared() error {
+	var missing []string
+	for _, name := range strings.Split(os.Getenv("MEMOIRE_REQUIRE_ENV"), ",") {
+		if name = strings.TrimSpace(name); name != "" && strings.TrimSpace(os.Getenv(name)) == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("this deployment requires %s (MEMOIRE_REQUIRE_ENV), which is unset or empty: refusing to start with the default", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 func Load() (Config, error) {
+	if err := requireDeclared(); err != nil {
+		return Config{}, err
+	}
 	home, err := defaultHome()
 	if err != nil {
 		return Config{}, err

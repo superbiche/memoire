@@ -227,6 +227,23 @@ fi
 # here loses only the network blocks; every local-only block has already
 # been emitted above.
 command -v curl >/dev/null 2>&1 || fail_open
+# Fallback to the hub (docs/INJECTION-AND-SEARCH.md, "Base-URL resolution"):
+# when the environment names no address and the loopback default REFUSES the
+# connection (curl exit 7), read from the hub this machine's forwarder ships
+# to, with the forwarder's own token for it. A local server that answers, or
+# is slow, keeps the reads, and the local token never leaves for the hub.
+if [[ -z "${MEMOIRE_BASE_URL:-}" && -z "${MEMOIRE_ADDR:-}" && -r "$MEMOIRE_HOME/forward-status.json" ]]; then
+  HUB_URL="$(jq -r '.forward_url // empty' "$MEMOIRE_HOME/forward-status.json" 2>/dev/null)" || HUB_URL=""
+  HUB_URL="${HUB_URL%/}"; HUB_URL="${HUB_URL%/v1}"; HUB_URL="${HUB_URL%/}"
+  if [[ "$HUB_URL" =~ ^https?://[^/]+ ]]; then
+    LOCAL_RC=0
+    curl -s -o /dev/null --noproxy '*' -m 0.5 "$BASE_URL/v1/liveness" 2>/dev/null || LOCAL_RC=$?
+    if [[ "$LOCAL_RC" == 7 ]]; then
+      BASE_URL="$HUB_URL"
+      TOKEN_FILE="${MEMOIRE_FORWARD_TOKEN_FILE:-$MEMOIRE_HOME/forward-token}"
+    fi
+  fi
+fi
 [[ -r "$TOKEN_FILE" ]] || fail_open
 TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null)" || fail_open
 [[ -n "$TOKEN" ]] || fail_open

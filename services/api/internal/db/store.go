@@ -1287,7 +1287,27 @@ func (s *Store) migrate(schemaDir string) error {
 			return fmt.Errorf("apply %s: %w", base, err)
 		}
 	}
+	// A schema dir older than the binary is the same fault as an empty one,
+	// only later: the first query on the missing table fails at run time. A
+	// store that is ahead of the binary (a rollback) stays usable, since
+	// migrations are additive.
+	need := requiredSchemaVersion[s.engine]
+	applied, err := s.migrationApplied(need)
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return fmt.Errorf("the store lacks migration %d, which this build needs, and schema dir %q does not have it: refusing to open (install the schema directory of the same release)", need, schemaDir)
+	}
 	return nil
+}
+
+// requiredSchemaVersion is the newest migration of schema/ and of schema-pg/
+// in the tree this binary was built from. TestRequiredSchemaVersion fails when
+// a migration is added without it.
+var requiredSchemaVersion = map[Engine]int{
+	EngineSQLite:   19,
+	EnginePostgres: 8,
 }
 
 func (s *Store) migrationApplied(version int) (bool, error) {

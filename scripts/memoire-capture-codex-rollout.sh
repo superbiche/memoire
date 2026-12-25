@@ -159,6 +159,27 @@ case "${MEMOIRE_CAPTURE:-}" in off|0|false) exit 0 ;; esac
 # that did not finish keeps its place at the next run and a large file cannot
 # starve the others for ever. --max-events N bounds a run the same way.
 #
+# Active files (--quiet-for SEC): a rollout written less than SEC seconds ago
+# belongs to a session still at work. It is no longer left out of the run: it
+# is read up to the end of its last closed turn and no further. One read-only
+# jq pass over the lines past the cursor (from the earliest open turn's first
+# line, as for any tail pass) replays the turn stack of the classifier
+# (task_started opens; task_complete / turn_aborted with the same turn_id
+# closes; inherited records never count) and finds the last line after which a
+# closing record left no turn open. The run captures the lines up to that
+# boundary exactly as it would capture a quiet file (every record, the closed
+# turns' codex_assistant_turn events, the cursor written at the boundary with
+# no open turn), and leaves the rest - the open turn, any record after the last
+# closed turn, a partial last line - for a later run. With no closed turn past
+# the cursor, nothing is queued and the cursor is not touched. The complete
+# lines left past the boundary count in lines_left (summary) and in
+# deferred_lines / deferred_files (the run's last log line); one log line per
+# such file gives the line reached and the lines deferred. Once the file has
+# been quiet for SEC seconds it is read to its last complete line as before.
+# The quiet test is unchanged: under --scan, find -newermt @(now - SEC); for
+# explicit files, the whole-second mtime against now - SEC. Without
+# --quiet-for nothing is gated.
+#
 # Signals: TERM, INT and HUP stop the run at once, whether they reach the adapter
 # alone or its whole process group. The child at work (project resolver,
 # classifier, queue writer) gets a TERM; the queue writer aborts its batch and
@@ -169,7 +190,8 @@ case "${MEMOIRE_CAPTURE:-}" in off|0|false) exit 0 ;; esac
 # Options:
 #   --scan                scan dirs (args, else sessions + archived dirs)
 #   --since SPEC          find -newermt cutoff for --scan (default "48 hours ago")
-#   --quiet-for SEC       skip files younger than SEC (the tick passes 120)
+#   --quiet-for SEC       files written within SEC: closed turns only, the open
+#                         tail deferred (see Active files; the tick passes 120)
 #   --tail                per-file cursor
 #   --sessions-dir DIR    default CODEX_SESSIONS_DIR or ~/.codex/sessions
 #   --archived-sessions-dir DIR   default CODEX_ARCHIVED_SESSIONS_DIR or ~/.codex/archived_sessions
@@ -178,6 +200,7 @@ case "${MEMOIRE_CAPTURE:-}" in off|0|false) exit 0 ;; esac
 #   --max-events N        stop at a chunk boundary after N events (MEMOIRE_CODEX_TICK_MAX_EVENTS)
 #   --summary             print one TSV line on stdout at exit:
 #                         files, events, failed_files, stopped(0|1), lines_left
+#                         (lines_left includes the lines deferred on active files)
 #   --dry-run             print events as JSON lines; write nothing
 #   -h, --help            this block
 # Environment: MEMOIRE_CODEX_STUCK_S, MEMOIRE_CODEX_BATCH_RECORDS,
@@ -242,6 +265,7 @@ NOW_EPOCH="$EPOCHSECONDS"
 
 # --- file selection, oldest change first ---------------------------------------
 LIST=()
+declare -A GATED=()   # path -> 1: written within --quiet-for (see Active files)
 if [[ "$SCAN" == "1" ]]; then
   SCAN_ROOTS=(${FILES[@]+"${FILES[@]}"})
   if [[ ${#SCAN_ROOTS[@]} -eq 0 ]]; then
@@ -256,17 +280,24 @@ if [[ "$SCAN" == "1" ]]; then
   for arg in "${SCAN_ROOTS[@]}"; do
     findargs=(-name 'rollout-*.jsonl')
     [[ -n "$SINCE" ]] && findargs+=(-newermt "$SINCE")
-    [[ -n "$QUIET_FOR" ]] && findargs+=(! -newermt "@$((NOW_EPOCH - QUIET_FOR))")
-    while IFS= read -r row; do LIST+=("$row"); done \
-      < <(find "$arg" "${findargs[@]}" -printf '%T@\t%p\n' 2>/dev/null)
+    # A = active (written within --quiet-for), Q = quiet.
+    if [[ -n "$QUIET_FOR" ]]; then
+      findargs+=( \( -newermt "@$((NOW_EPOCH - QUIET_FOR))" -printf 'A\t%T@\t%p\n' -o -printf 'Q\t%T@\t%p\n' \) )
+    else
+      findargs+=(-printf 'Q\t%T@\t%p\n')
+    fi
+    while IFS= read -r row; do
+      [[ "${row:0:2}" == $'A\t' ]] && GATED["${row#*$'\t'*$'\t'}"]=1
+      LIST+=("${row#*$'\t'}")
+    done < <(find "$arg" "${findargs[@]}" 2>/dev/null)
   done
 else
   # Explicit files: the quiet gate still applies when asked (a file the
-  # session is still writing is left to the next run).
+  # session is still writing is read only up to its last closed turn).
   for f in ${FILES[@]+"${FILES[@]}"}; do
     m="$(stat -c '%Y' -- "$f" 2>/dev/null)" || m=0
     if [[ -n "$QUIET_FOR" ]]; then
-      [[ "$m" =~ ^[0-9]+$ && "$m" -le $((NOW_EPOCH - QUIET_FOR)) ]] || continue
+      [[ "$m" =~ ^[0-9]+$ && "$m" -le $((NOW_EPOCH - QUIET_FOR)) ]] || GATED["$f"]=1
     fi
     LIST+=("$m"$'\t'"$f")
   done
@@ -689,6 +720,31 @@ foreach ((inputs | {raw: .}), {end: true}) as $in (
 
 '
 
+# --- the turn boundary of an active file (see Active files) ----------------------
+# Reads the lines from the replay start (line $baseln) as JSON strings and prints
+# the line after the last closing record that left no turn open, or nothing.
+# The turn stack follows step() of JQ_CHUNK: own (ordinal, else line, >= $ssto)
+# event_msg task_started pushes its turn_id; task_complete / turn_aborted removes
+# the innermost entry with the same turn_id. Non-object lines never count.
+# shellcheck disable=SC2016 # a jq program: its $names are jq variables
+JQ_BOUNDARY='reduce inputs as $raw ({ln: $baseln, st: [], b: null};
+  ($raw | try fromjson catch null) as $v
+  | (if ($v | type) == "object" and $v.type == "event_msg" then
+       (if ($v.ordinal | type) == "number" then $v.ordinal else .ln end) as $idx
+       | (if ($v.payload | type) == "object" then $v.payload else {} end) as $p
+       | (if ($p.type | type) == "string" then $p.type else "" end) as $pt
+       | (if ($p.turn_id | type) == "string" then $p.turn_id else "" end) as $tid
+       | if $idx < $ssto then .
+         elif $pt == "task_started" then .st += [$tid]
+         elif $pt == "task_complete" or $pt == "turn_aborted" then
+           ([.st | to_entries[] | select(.value == $tid)] | last // null) as $hit
+           | (if $hit != null then .st = (.st[:$hit.key] + .st[$hit.key + 1:]) else . end)
+           | (if (.st | length) == 0 then .b = .ln + 1 else . end)
+         else . end
+     else . end)
+  | .ln += 1)
+| .b // empty'
+
 total_files=0
 total_events=0
 failed_files=0
@@ -697,6 +753,8 @@ rescans=0         # files whose cursor was rejected (read again from line 0)
 events_run=0      # events queued across this run (cap accounting)
 stopped=0         # a bound (time, events, signal) ended the run early
 lines_left=0
+deferred_files=0  # active files with lines left past their last closed turn
+deferred_lines=0  # those lines (also counted in lines_left)
 
 time_up() {
   (( STOP == 1 )) && return 0
@@ -829,6 +887,8 @@ stop_before_chunks() { # file locked
 process_file() {
   local file="$1"
   local file_abs file_size="" file_mtime="" file_dev="" file_ino="" file_devinode="" cursor_path="" locked=0 stuck=false
+  local gated=0
+  [[ -n "${GATED["$file"]:-}" ]] && gated=1
   file_abs="`abs_path "$file"`"
   read -r file_size file_mtime file_dev file_ino <<<"`stat -c '%s %Y %d %i' -- "$file" 2>/dev/null`"
   if stop_before_chunks "$file" 0; then return 0; fi
@@ -974,10 +1034,45 @@ process_file() {
     fi
   fi
   if stop_before_chunks "$file" "$locked"; then return 0; fi
+  # An active file: the range ends at its last closed turn (see Active files).
+  if (( gated == 1 && range_end > c_off )); then
+    local bnd_line="" bnd_off="$c_off" bnd_len deferred
+    tail -c "+$((a_off + 1))" -- "$file" 2>/dev/null | head -c "$((range_end - a_off))" | json_lines >"$CHJ"
+    jq -n -r --argjson baseln "$a_line" --argjson ssto "$ssto" "$JQ_BOUNDARY" "$CHJ" >"$EV" 2>/dev/null &
+    if await "$!"; then
+      IFS= read -r bnd_line <"$EV"
+    else
+      (( STOP == 1 )) || log "${file##*/}: turn boundary scan failed; the whole tail deferred"
+    fi
+    if stop_before_chunks "$file" "$locked"; then return 0; fi
+    if [[ "$bnd_line" =~ ^[0-9]+$ ]] && (( bnd_line > c_line )); then
+      bnd_len="`tail -c "+$((a_off + 1))" -- "$file" 2>/dev/null | head -c "$((range_end - a_off))" \
+        | head -n "$((bnd_line - a_line))" | wc -c`"
+      bnd_len="${bnd_len//[^0-9]/}"
+      if [[ -n "$bnd_len" ]] && (( a_off + bnd_len > c_off && a_off + bnd_len <= range_end )) \
+         && at_line_start "$file" "$((a_off + bnd_len))"; then
+        bnd_off=$(( a_off + bnd_len ))
+      fi
+    fi
+    deferred=0
+    if (( bnd_off < range_end )); then
+      deferred="`tail -c "+$((bnd_off + 1))" -- "$file" 2>/dev/null | head -c "$((range_end - bnd_off))" | wc -l`"
+      deferred="${deferred//[^0-9]/}"
+      [[ -n "$deferred" ]] || deferred=0
+    fi
+    range_end="$bnd_off"
+    if (( deferred > 0 )); then
+      deferred_files=$((deferred_files + 1))
+      deferred_lines=$((deferred_lines + deferred))
+      lines_left=$((lines_left + deferred))
+      log "${file##*/}: written within --quiet-for, read to its last closed turn: $deferred lines deferred"
+    fi
+  fi
   local idle_eval=0
   if (( range_end <= c_off )); then
-    # Nothing new. Still worth a pass when open turns wait for the stuck rule.
-    if [[ "$c_opens" != '[]' && "$stuck" == true ]] && (( c_settled != file_mtime )); then
+    # Nothing new. Still worth a pass when open turns wait for the stuck rule
+    # (never on an active file: its open turn waits for the quiet gate).
+    if (( gated == 0 )) && [[ "$c_opens" != '[]' && "$stuck" == true ]] && (( c_settled != file_mtime )); then
       idle_eval=1
     else
       if [[ "$CUR_STALE" == "1" ]]; then
@@ -1131,7 +1226,7 @@ for f in "${FILES[@]}"; do
   if (( stopped == 1 )); then break; fi
 done
 
-log "done: files=$total_files failed_files=$failed_files events=$total_events failed_events=$failed_events stopped=$stopped lines_left=$lines_left rescans=$rescans"
+log "done: files=$total_files failed_files=$failed_files events=$total_events failed_events=$failed_events stopped=$stopped lines_left=$lines_left rescans=$rescans deferred_files=$deferred_files deferred_lines=$deferred_lines"
 [[ "$SUMMARY" == "1" ]] && printf '%s\t%s\t%s\t%s\t%s\n' "$total_files" "$total_events" "$failed_files" "$stopped" "$lines_left"
 if (( STOP == 1 )); then exit 143; fi
 if (( failed_files > 0 || failed_events > 0 )); then
