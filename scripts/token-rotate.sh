@@ -11,7 +11,7 @@ if [[ -e "$TOKEN_FILE" ]]; then
   mv "$TOKEN_FILE" "$TOKEN_FILE.$(date -u +%Y%m%dT%H%M%SZ).bak"
 fi
 
-python3 - <<'PY' > "$TOKEN_FILE"
+python3 -I - <<'PY' > "$TOKEN_FILE"
 import secrets
 print(secrets.token_urlsafe(32))
 PY

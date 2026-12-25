@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 """Bench-local prompt-adapter shim for extraction/memory SPECIALIST models.
@@ -14,7 +14,7 @@ memoire's derive path stays byte-identical and simply points at the shim as
 its endpoint base_url. If a specialist wins the bench, the production
 prompt-shape contract gets designed THEN, with evidence — not guessed now.
 
-  python3 bench/derive/shim.py --mode nuextract|memreader \\
+  python3 -I bench/derive/shim.py --mode nuextract|memreader \\
     --listen 127.0.0.1:8001 --upstream http://127.0.0.1:8002 [--log FILE]
 
 Fleet-law note (llm-calls): the shim is TRANSPORT MIDDLEWARE sitting on

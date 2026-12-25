@@ -1058,6 +1058,13 @@ The local token is generated at `~/.memoire/token` with mode `600`. On service s
 ./scripts/token-rotate.sh
 ```
 
+The script can be run from any directory. Like every hook, tick and helper here,
+it starts Python in isolated mode (`python3 -I`, shebang
+`#!/usr/bin/env -S python3 -I`): modules in the working directory, `PYTHONPATH`
+and the user site directory are never loaded, and other `PYTHON*` variables are
+ignored. Start a script by hand the same way: `python3 <script>` does not use its
+shebang. `scripts/tests/cwd-import-isolation-test.py` holds every invocation to it.
+
 List credentials:
 
 ```bash

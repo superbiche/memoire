@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 """Attribution-at-Stop worker for Claude Code (rework candidate

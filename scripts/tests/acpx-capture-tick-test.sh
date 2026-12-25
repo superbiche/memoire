@@ -4,7 +4,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export ACPX_TEST_ROOT="$ROOT"
-exec python3 - <<'PYTHON'
+exec python3 -I - <<'PYTHON'
 import fcntl
 import json
 import os
@@ -29,7 +29,7 @@ class AcpxTickTests(unittest.TestCase):
         self.sessions=self.work/'sessions dir';self.sessions.mkdir()
         self.archive=self.work/'archive';self.archive.mkdir()
         self.adapter=self.work/'adapter'
-        self.adapter.write_text(r'''#!/usr/bin/env python3
+        self.adapter.write_text(r'''#!/usr/bin/env -S python3 -I
 import json,os,sys,time
 from pathlib import Path
 p=Path(os.environ['CALLS'])

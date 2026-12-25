@@ -68,30 +68,30 @@ fleet make -s -C "$ROOT" coverage-print
 clean || fail "tests: test-ops changed the followed checkout: $(state)"
 for flags in "" --print --no-write "--print --no-write" --strict; do
   read -r -a args <<<"$flags"
-  fleet python3 "$COVERAGE" "${args[@]}"
+  fleet python3 -I "$COVERAGE" "${args[@]}"
   clean || fail "tests: a run with '$flags' changed the followed checkout"
 done
-fleet python3 "$COVERAGE"
+fleet python3 -I "$COVERAGE"
 [[ $RC == 0 ]] && grep -q -- '--publish writes' "$WORK/stdout" || fail "tests: a run that writes nothing must say so: $(said)"
 ok "a run without --publish, test-ops included, leaves the followed checkout clean"
 
 # refuse
 refused() { [[ $RC == 2 ]] && grep -q "not written: $1" "$WORK/stderr"; }
-fleet python3 "$COVERAGE" --publish
+fleet python3 -I "$COVERAGE" --publish
 refused "git tracks it" && clean || fail "refuse: tracked file: $(said) $(state)"
 echo '/coverage/' > "$A/.gitignore"; agit add .gitignore; agit commit -qm ignore
-fleet python3 "$COVERAGE" --publish
+fleet python3 -I "$COVERAGE" --publish
 refused "git tracks it" && clean || fail "refuse: ignored, but still tracked: $(said) $(state)"
 agit rm -q --cached coverage/memoire.json; : > "$A/.gitignore"; agit add .gitignore; agit commit -qm untrack
-fleet python3 "$COVERAGE" --publish
+fleet python3 -I "$COVERAGE" --publish
 refused "git does not ignore it" && grep -q 'by another host' "$OUT" || fail "refuse: neither tracked nor ignored: $(said)"
 ok "--publish leaves alone a file git would report"
 
 # publish
 echo '/coverage/' > "$A/.gitignore"; agit add .gitignore; agit commit -qm ignore-again
-fleet env GIT_DIR="$WORK/nowhere" python3 "$COVERAGE" --publish
+fleet env GIT_DIR="$WORK/nowhere" python3 -I "$COVERAGE" --publish
 [[ $RC == 0 ]] && grep -q '"liaison-coverage/1"' "$OUT" && clean || fail "publish: ignored file: $(said) $(state)"
-fleet env MEMOIRE_COVERAGE_OUT="$WORK/plain/memoire.json" python3 "$COVERAGE" --publish
+fleet env MEMOIRE_COVERAGE_OUT="$WORK/plain/memoire.json" python3 -I "$COVERAGE" --publish
 [[ $RC == 0 && -s "$WORK/plain/memoire.json" ]] || fail "publish: outside any repository: $(said)"
 ok "--publish writes an ignored file, and the checkout stays clean"
 
@@ -106,7 +106,7 @@ grep -qx 'OnCalendar=hourly' "$TIM" && grep -qx 'Persistent=true' "$TIM" && grep
   fail "timer: the timer unit: $(cat "$TIM")"
 read -r -a exec_start <<<"$(sed -n 's/^ExecStart=//p' "$SVC")"
 [[ "${exec_start[*]}" == "$ROOT/scripts/memoire-coverage.py --publish" ]] || fail "timer: ExecStart=${exec_start[*]}"
-python3 - "$OUT" <<'PY'
+python3 -I - "$OUT" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 d["generated_at"] = "2026-01-01T00:00:00+00:00"
@@ -115,7 +115,7 @@ PY
 head="$(agit rev-parse HEAD)"
 fleet "${exec_start[@]}"
 [[ $RC == 0 ]] || fail "timer: the command of the service: $(said)"
-python3 - "$OUT" "$A/harnesses.json" <<'PY' || fail "timer: the published file is not fresh"
+python3 -I - "$OUT" "$A/harnesses.json" <<'PY' || fail "timer: the published file is not fresh"
 import datetime as dt, hashlib, json, sys
 d = json.load(open(sys.argv[1]))
 age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(d["generated_at"])

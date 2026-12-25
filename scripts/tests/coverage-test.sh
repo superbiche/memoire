@@ -96,11 +96,11 @@ run() { # VAR=value assignments and --flags, in any order
     MEMOIRE_SYSTEMCTL="$WORK/bin/systemctl" SYSTEMCTL_ACTIVE="$ALL_TIMERS" MEMOIRE_QUEUE_BIN="$WORK/bin/memoire-queue" \
     SYSTEMCTL_EXEC_memoire_capture_tick_service="$EXEC_TICK" SYSTEMCTL_EXEC_memoire_capture_codex_tick_service="$EXEC_CODEX" \
     SYSTEMCTL_EXEC_memoire_capture_acpx_tick_service="$EXEC_ACPX" "${assigns[@]}" \
-    python3 "$COVERAGE" --print --publish "${flags[@]}" >"$WORK/stdout" 2>"$WORK/stderr"
+    python3 -I "$COVERAGE" --print --publish "${flags[@]}" >"$WORK/stdout" 2>"$WORK/stderr"
   RC=$?
 }
 cell() { # harness route field
-  python3 -c "import json,sys; d=json.load(open('$WORK/out/memoire.json'))['surfaces']['memoire.capture']; print(d['$1']['$2']['$3'])"
+  python3 -I -c "import json,sys; d=json.load(open('$WORK/out/memoire.json'))['surfaces']['memoire.capture']; print(d['$1']['$2']['$3'])"
 }
 
 # wired
@@ -114,7 +114,7 @@ run
 [[ "$(cell antigravity native disposition)" == n/a ]] || fail "none: antigravity native should be n/a (not applicable)"
 [[ "$(cell antigravity acpx:antigravity disposition)" == wired ]] || fail "acpx: antigravity journal route $(cell antigravity acpx:antigravity detail)"
 [[ "$(cell readerless acpx:readerless disposition)" == wired ]] || fail "acpx: readerless journal route $(cell readerless acpx:readerless detail)"
-python3 - "$WORK/out/memoire.json" "$WORK/harnesses.json" <<'PY' || fail "file: shape"
+python3 -I - "$WORK/out/memoire.json" "$WORK/harnesses.json" <<'PY' || fail "file: shape"
 import hashlib, json, sys
 d = json.load(open(sys.argv[1]))
 assert d["schema"] == "liaison-coverage/1", d["schema"]
@@ -141,7 +141,7 @@ run SYSTEMCTL_ACTIVE="memoire-capture-tick.timer memoire-capture-acpx-tick.timer
 ok "timer-dead"
 
 # hook missing on one event
-python3 - "$WORK/home/.claude/settings.json" <<'PY'
+python3 -I - "$WORK/home/.claude/settings.json" <<'PY'
 import json, sys
 p = sys.argv[1]; d = json.load(open(p)); d["hooks"].pop("PostToolUse"); json.dump(d, open(p, "w"))
 PY
@@ -187,14 +187,14 @@ run --strict
 ok "strict"
 
 # roles: what Memoire decided about the surfaces it owns beside capture
-with_roles() { # python statements over h (the harnesses of the lanes file)
-  python3 - "$WORK/lanes.json" "$WORK/lanes-roles.json" "$1" <<'PY'
+with_roles() { # statements over h (the harnesses of the lanes file)
+  python3 -I - "$WORK/lanes.json" "$WORK/lanes-roles.json" "$1" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); h = d["harnesses"]; exec(sys.argv[3]); json.dump(d, open(sys.argv[2], "w"))
 PY
 }
 role() { # surface harness -> "<disposition> <detail>", or - when the file says nothing
-  python3 -c "import json; c=json.load(open('$WORK/out/memoire.json'))['surfaces'].get('$1',{}).get('$2',{}).get('$2'); print(c['disposition']+' '+c['detail'] if c else '-')"
+  python3 -I -c "import json; c=json.load(open('$WORK/out/memoire.json'))['surfaces'].get('$1',{}).get('$2',{}).get('$2'); print(c['disposition']+' '+c['detail'] if c else '-')"
 }
 cp "$ROOT/scripts/pi-extension/memoire.js" "$WORK/home/.pi/agent/extensions/memoire.js"
 printf '{"hooks": {"UserPromptSubmit": [{"hooks": [{"command": "%s"}]}], "PostToolUse": [{"hooks": [{"command": "%s"}]}]}}' "$CAP" "$CAP" > "$WORK/home/.claude/settings.json"
@@ -221,7 +221,7 @@ ok "roles: an unknown surface stops the run, an absent harness does not"
 
 # The declarations of this repository: a harness wires a role, or says why not.
 # Derivation is retired, so the derive checkpoint exists on no new harness.
-python3 - "$ROOT/registry/capture-lanes.json" <<'PY' || fail "roles: registry/capture-lanes.json"
+python3 -I - "$ROOT/registry/capture-lanes.json" <<'PY' || fail "roles: registry/capture-lanes.json"
 import json, sys
 h = json.load(open(sys.argv[1]))["harnesses"]
 for hid in ("codex", "pi", "antigravity"):

@@ -1,6 +1,6 @@
 # Mémoire — complete design reference
 
-**Edition 1.1 · 17 September 2026.** Generated from the modular reference. Edit the owning modular chapters and run `python3 build_reference.py` to regenerate.
+**Edition 1.1 · 17 September 2026.** Generated from the modular reference. Edit the owning modular chapters and run `python3 -I build_reference.py` to regenerate.
 
 The separate [first-agent handoff](FIRST-AGENT-HANDOFF.md) limits the initial implementation. This document contains the full design, experiments, acceptance cases, templates and source basis.
 
@@ -36,7 +36,7 @@ There are two deliverables:
 - **This reference**, with focused chapters and reusable templates. It explains the whole design and remains useful after the first implementation.
 - **[First-agent handoff](FIRST-AGENT-HANDOFF.md)**, which limits the first implementation to a measured, replayable capture-normalization-to-observation path. Meetings are downstream consumers, not its completion criterion.
 
-The modular reference is the maintained form. The [single-file edition](#reference-map) is supplied as a reading convenience; regenerate it with `python3 build_reference.py` rather than editing both independently.
+The modular reference is the maintained form. The [single-file edition](#reference-map) is supplied as a reading convenience; regenerate it with `python3 -I build_reference.py` rather than editing both independently.
 
 ### The design in twelve commitments
 
