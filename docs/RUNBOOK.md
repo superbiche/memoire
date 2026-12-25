@@ -1444,10 +1444,10 @@ idempotent (a second pass changes nothing). Postgres differences:
 - Search follows by itself: `observations.text_tsv` is a generated column.
 - The vector lane is invalidated, not rewritten: the embedding of every
   observation whose text changes is deleted in the same transaction (its
-  vector and `text_hash` were computed from the pre-redaction text); the
-  embed sweep re-embeds the redacted text on its next run (report:
+  vector and `text_hash` were computed from the pre-redaction text; report:
   `tables.observations.embeddings_invalidated`, also counted by the
-  dry-run).
+  dry-run). Nothing computes it again: the embed sweep is retired and the
+  hub searches full text only.
 - The redaction key is the hub's own (`/data/redaction-key` on the custody
   PVC), so markers correlate with the hub's write path. The tool refuses to
   run if the key file is absent; it never mints one.
@@ -1471,10 +1471,8 @@ kubectl -n memoire exec memoire-redact-op -- memoire-redact-derived \
   --redaction-key /data/redaction-key \
   --report /data/redact-derived-dryrun-$(date -u +%Y%m%dT%H%M%SZ).json
 
-# (L0010: the derive and embed sweeps are retired; of this list only
-#  memoire-snapshot remains to suspend.)
-# 2. Quiesce: the purge procedure's step 2 (suspend memoire-derive-sweep,
-#    memoire-embed-sweep and memoire-snapshot, wait for active Jobs, scale
+# 2. Quiesce: the purge procedure's step 2, as written there (record and
+#    suspend the custody CronJobs, wait for active Jobs, scale
 #    deploy/memoire-hub to 0).
 
 # 3. Apply.
@@ -1487,9 +1485,7 @@ kubectl -n memoire exec memoire-redact-op -- env MEMOIRE_REDACT_DERIVED_APPLY=ye
 kubectl -n memoire exec memoire-redact-op -- memoire-redact-derived \
   --redaction-key /data/redaction-key
 
-# 5. Restore (purge procedure step 5), then delete the operator pod. The
-#    embed sweep's next run re-embeds the invalidated observations; check
-#    the vector-lane freshness look-line afterwards.
+# 5. Restore (purge procedure step 5), then delete the operator pod.
 ```
 
 Known caveat (D145, operator-ratified): `derivation_runs.input_hash` is not
@@ -1724,12 +1720,14 @@ kubectl -n memoire wait --for=condition=Ready pod/memoire-purge-op
 # 1. Dry-run (hub may stay up): read-only counts.
 kubectl -n memoire exec memoire-purge-op -- memoire-purge --home /data --event-ids 2507894,2520360
 
-# 2. Quiesce: record each store/custody CronJob's current suspend state,
-#    suspend them all (memoire-raw-pack too: it must not relocate raw files
-#    a crashed purge still has to delete; the packer also refuses while
+# 2. Quiesce: record the current suspend state of the two CronJobs that use
+#    the custody volume, suspend both (memoire-raw-pack must not relocate raw
+#    files a crashed purge still has to delete; the packer also refuses while
 #    purge-intent.json exists), wait for running Jobs, then scale the hub
 #    (API + drainer) to 0. Clients' forwarders spool and retry meanwhile.
-CJS="memoire-derive-sweep memoire-embed-sweep memoire-snapshot memoire-raw-pack"
+#    memoire-pg-dump only reads the database: it stays, but wait for its Job
+#    too if one runs.
+CJS="memoire-snapshot memoire-raw-pack"
 for cj in $CJS; do
   echo "$cj $(kubectl -n memoire get cronjob "$cj" -o jsonpath='{.spec.suspend}')"
 done >| tmp/purge-cronjob-suspend-states.txt
@@ -2446,8 +2444,8 @@ pipeline never deletes remote files).
   Job keeps the volume on the old node, so drain first:
   1. record each flag (`kubectl -n memoire get cronjob <name> -o
      jsonpath='{.spec.suspend}'`), then `kubectl -n memoire patch cronjob
-     <name> -p '{"spec":{"suspend":true}}'` for memoire-snapshot,
-     memoire-raw-pack and memoire-embed-sweep;
+     <name> -p '{"spec":{"suspend":true}}'` for memoire-snapshot and
+     memoire-raw-pack;
   2. wait until `kubectl -n memoire get jobs` shows no active custody Job;
   3. `kubectl -n memoire rollout restart deploy/memoire-hub`, then check
      the new pod's node (`kubectl -n memoire get pod -l app=memoire-hub
