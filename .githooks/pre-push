@@ -6,6 +6,8 @@
 # at $HOME/.memoire/export/leak-patterns.txt when present and non-empty —
 # without it the scan uses generic shapes only and says so. Any hit
 # refuses the push (exit 1). No network, no personal paths, local-only.
+# Outgoing is what the destination does not have, as far as this clone knows:
+# see `have` below. A destination it knows nothing about gets the whole history.
 # Optional local extensions: executable files in
 # $HOME/.memoire/hooks/pre-push.d/ run after the gate passes with the
 # original stdin; they are report-only and a missing directory is a no-op.
@@ -30,6 +32,31 @@ materialize() { # <commit> <dir>
     mkdir -p -- "$dir/$(dirname -- "$path")" || return 1
     git cat-file blob "$sha" > "$dir/$path" || return 1
   done < "$WORK/ls-tree"
+}
+
+# Names the repository behind a URL: the SSH and HTTPS addresses of one GitHub
+# repository are the same destination. Any other URL is only equal to itself.
+repo_id() { # <url>
+  if [[ "$1" =~ ^(https://([^/@]+@)?|ssh://git@|git@)github\.com[/:]([^/]+/[^/]+)/?$ ]]; then
+    local path="${BASH_REMATCH[3]%.git}"
+    printf 'github.com/%s\n' "${path,,}"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# Today's exemptions, for a commit older than the list: only the entries that
+# fit its tree, because the scanner refuses one that names a missing file. An
+# entry left out hides nothing, so its line is judged like any other.
+exemptions_that_fit() { # <tree>
+  local entry kind path line
+  [[ -f "$EXE_DEFAULT" ]] || return 1
+  while IFS= read -r entry; do
+    IFS=$'\t' read -r kind path line <<< "$entry"
+    [[ "$kind" == line && -f "$1/$path" ]] || continue
+    [[ "$(grep -cFx -- "$line" "$1/$path")" == 1 ]] && printf '%s\n' "$entry"
+  done < "$EXE_DEFAULT"
+  return 0
 }
 
 remote="${1:-origin}"
@@ -67,13 +94,38 @@ else
   echo "pre-push leak gate: sensitive set absent or empty — scanning with generic shapes only" >&2
 fi
 
+# What the destination has: the commits it announced itself, and the tracking
+# refs of the remote. A push to a bare URL names no remote ($1 is the URL), so
+# there it is every remote whose URLs, fetch and push, all are that repository.
+names="$(git remote)" || refuse "cannot list the remotes"
+have=()
+if grep -qxF -- "$remote" <<< "$names"; then
+  have+=("--remotes=$remote")
+else
+  target="$(repo_id "$url")"
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    urls="$(git remote get-url --all "$name" && git remote get-url --push --all "$name")" || continue
+    same=1
+    while IFS= read -r candidate; do
+      [[ "$(repo_id "$candidate")" == "$target" ]] || same=0
+    done <<< "$urls"
+    [[ "$same" -eq 0 ]] || have+=("--remotes=$name")
+  done <<< "$names"
+fi
+while read -r _ _ _ rsha; do
+  [[ -n "$rsha" && ! "$rsha" =~ ^0+$ ]] || continue
+  git cat-file -e "$rsha^{commit}" 2>/dev/null && have+=("$rsha")
+done <<< "$STDIN_RAW"
+[[ "${#have[@]}" -gt 0 ]] \
+  || echo "pre-push leak gate: nothing is known about $url — scanning the whole history" >&2
+
 refused=0
 # Deletions (local sha all zeros) are not scanned.
 while read -r lref lsha rref rsha; do
   [[ -n "$lsha" ]] || continue
   [[ "$lsha" =~ ^0+$ ]] && continue
-  # Outgoing commits; with a ref-less remote this is the whole history.
-  outgoing="$(git rev-list "$lsha" --not --remotes="$remote")" || refuse "cannot list the outgoing commits of $lref"
+  outgoing="$(git rev-list "$lsha" --not "${have[@]}")" || refuse "cannot list the outgoing commits of $lref"
   while IFS= read -r commit; do
     [[ -n "$commit" ]] || continue
     tree="$WORK/tree-$commit"
@@ -86,7 +138,7 @@ while read -r lref lsha rref rsha; do
       || cp "$GEN_DEFAULT" "$gen" || refuse "no generic pattern file for $commit"
     exe="$WORK/exe-$commit.txt"
     git show "$commit:scripts/leak/leak-exemptions.txt" > "$exe" 2>/dev/null \
-      || cp "$EXE_DEFAULT" "$exe" || refuse "no exemptions file for $commit"
+      || exemptions_that_fit "$tree" > "$exe" || refuse "no exemptions file for $commit"
     report="$WORK/report-$commit.txt"
     if ! bash "$SCAN" --tree "$tree" --report "$report" \
       --generic "$gen" --exemptions "$exe" "${SENS_ARGS[@]}"; then
