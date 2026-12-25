@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,6 +109,68 @@ func TestDefaultReadsServeRawOnly(t *testing.T) {
 	byID := fmt.Sprintf("/v1/observations/%d", seed.DerivedID)
 	assertStatus(t, handler, http.MethodGet, byID, "tok", "", http.StatusNotFound)
 	assertBodyContains(t, handler, http.MethodGet, byID+"?include_derived=true", "tok", "", http.StatusOK, "deriveddecision")
+}
+
+// Every topical read leaves the captures of Memoire's own reads out unless the
+// request keeps them; the id of one always serves it (Fibery #3097).
+func TestOwnReadsNeedTheOptIn(t *testing.T) {
+	handler, store := testServer(t, "tok")
+	for i, tool := range []string{"mcp__memoire__memoire_search", "Bash"} {
+		if _, err := store.Ingest(t.Context(), db.EventInput{
+			Project: "own-test", SessionID: "own-session", SourceAdapter: "claude-code", EventType: "claude_PostToolUse",
+			SourceEventID: fmt.Sprintf("own-%d", i),
+			Text:          "Claude Code hook event=PostToolUse tool=" + tool + " tool_use_id=toolu_1 project=own-test",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const own = "mcp__memoire__memoire_search"
+	for _, rd := range []struct{ method, target, body, keep string }{
+		{http.MethodGet, "/v1/search?q=hook", "", "&include_memoire_reads=true"},
+		{http.MethodPost, "/v1/search", `{"q":"hook"}`, ""},
+		{http.MethodPost, "/v1/context", `{"q":"hook"}`, ""},
+		{http.MethodGet, "/v1/timeline?project=own-test", "", "&include_memoire_reads=true"},
+	} {
+		assertBodyContains(t, handler, rd.method, rd.target, "tok", rd.body, http.StatusOK, "Bash")
+		assertBodyNotContains(t, handler, rd.method, rd.target, "tok", rd.body, http.StatusOK, own)
+		if rd.body != "" {
+			rd.body = strings.TrimSuffix(rd.body, "}") + `,"include_memoire_reads":true}`
+		}
+		assertBodyContains(t, handler, rd.method, rd.target+rd.keep, "tok", rd.body, http.StatusOK, own)
+	}
+	rows, _, err := store.ListObservations(t.Context(), db.ObservationFilter{SessionID: "own-session"})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("both events must stay stored: %d rows, err %v", len(rows), err)
+	}
+	for _, row := range rows {
+		assertStatus(t, handler, http.MethodGet, fmt.Sprintf("/v1/observations/%d", row.ID), "tok", "", http.StatusOK)
+	}
+}
+
+// Every topical read takes the projects to leave out (Fibery #3055).
+func TestTopicalReadsLeaveProjectsOut(t *testing.T) {
+	handler, store := testServer(t, "tok")
+	for i, project := range []string{"tools", "acme-api", "acme"} {
+		if _, err := store.Ingest(t.Context(), db.EventInput{
+			Project: project, SessionID: "s", SourceAdapter: "test", EventType: "note", Text: "quokka",
+			SourceEventID: fmt.Sprintf("out-%d", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const query, body = "exclude_project=acme&exclude_project=acme-*", `"exclude_projects":["acme","acme-*"]`
+	for _, rd := range []struct{ method, target, body string }{
+		{http.MethodGet, "/v1/search?q=quokka&" + query, ""},
+		{http.MethodPost, "/v1/search", `{"q":"quokka",` + body + `}`},
+		{http.MethodPost, "/v1/context", `{"q":"quokka",` + body + `}`},
+		{http.MethodGet, "/v1/timeline?" + query, ""},
+	} {
+		assertBodyContains(t, handler, rd.method, rd.target, "tok", rd.body, http.StatusOK, "tools")
+		assertBodyNotContains(t, handler, rd.method, rd.target, "tok", rd.body, http.StatusOK, "acme")
+		// An entry that names nothing would leave out everything.
+		target, body := strings.ReplaceAll(rd.target, "acme-*", "*"), strings.ReplaceAll(rd.body, "acme-*", "*")
+		assertStatus(t, handler, rd.method, target, "tok", body, http.StatusBadRequest)
+	}
 }
 
 func TestDerivedKindFilterWithoutOptInIsRejected(t *testing.T) {

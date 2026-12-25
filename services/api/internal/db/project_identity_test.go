@@ -164,6 +164,8 @@ func TestIdentityAlertsLeaveCopiesOut(t *testing.T) {
 				{"/home/u/.cache/bench/seed/workspace", "memoire-file", false},
 				{"/home/u/dev/worktrees/proj/topic", "memoire-file", false},
 				{"/home/u/dev/.worktrees/proj-topic", "memoire-file", false},
+				// Directories nothing identifies share one key and have no home.
+				{"/home/u/runs/2026-01-02-some-task", "scratch", false},
 				// A real move, and a second repository under the same key.
 				{"/home/u/work/proj", "memoire-file", true},
 				{"/home/u/work/proj", "basename", true},

@@ -339,7 +339,7 @@ export const MemoirePlugin = async ({ $, directory, client }) => {
       if (!Array.isArray(messages)) { status = "error=messages"; return ""; }
       let cut = messages.length > PAGE;
       if (cut) messages = [...messages].sort((x, y) => (x.info?.time?.created ?? 0) - (y.info?.time?.created ?? 0)).slice(-PAGE);
-      const project = (await runFile(resolver, [parentDir], Math.min(3000, ms()))) || path.basename(parentDir);
+      const project = (await runFile(resolver, [parentDir], Math.min(3000, ms()))) || "scratch";
       const pointer = pointerLine(parentID, project, `OpenCode session ${parentID}`);
       const parentProvider = lastAssistantProvider(messages);
       // The child's provider: the hook input's model, else the message's own (UserMessage.model,
@@ -547,7 +547,7 @@ export async function setupV2(ctx) {
       }
       const messages = contextMessages(await withDeadline(ctx.session.context({ sessionID: parentID }), ms()));
       if (!messages) { status = "error=messages"; return null; }
-      const project = (await runFile(resolver, [parentDir], Math.min(3000, ms()))) || path.basename(parentDir);
+      const project = (await runFile(resolver, [parentDir], Math.min(3000, ms()))) || "scratch";
       const pointer = pointerLine(parentID, project, `OpenCode session ${parentID}`);
       const entries = extractOpenCode2(messages);
       f.entries = entries.length;

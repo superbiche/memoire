@@ -77,7 +77,7 @@ func run(_ context.Context, args []string, stdout io.Writer) error {
 	fs.StringVar(&batchFile, "batch-file", "", "path to a JSONL file of events (project, session_id, source_adapter, event_type, source_event_id, cwd, occurred_at, text, payload, project_root, project_source); one queue item per line")
 	var projectRoot, projectSource string
 	fs.StringVar(&projectRoot, "project-root", "", "resolved project root dir (identity conflict detection; merged into payload)")
-	fs.StringVar(&projectSource, "project-source", "", "project resolution source: env|memoire-file|registry|basename (merged into payload)")
+	fs.StringVar(&projectSource, "project-source", "", "project resolution source: env|memoire-file|registry|basename|origin|scratch (merged into payload)")
 	if err := fs.Parse(args); err != nil {
 		return parseError{err}
 	}

@@ -2426,11 +2426,14 @@ pipeline never deletes remote files).
   (D150/D154) — never on disk outside minting/rotation.
 - Nightly: `memoire-snapshot.timer` (the hub host's user scope) runs
   snapshot+push before HL3's 03:17 off-site sweep.
-- On the hub (a11 = A): the `memoire-snapshot` CronJob needs both the
-  custody volume (RWO Longhorn, on the hub's node) and the HL3 landing
-  zone (hostPath), so it runs only while the hub is on HL3. After a hub
-  failover its Job pod stays Pending until the Job's 3600 s active
-  deadline fails it; `CronJobRunFailed` then fires after its 5 min hold.
+- On the hub (a11 = A): the `memoire-snapshot` CronJob needs the custody
+  volume (RWO Longhorn), so it runs on the hub's node, and pushes over ssh
+  as `memoire-mirror`, so it also runs after a hub failover. The Secret
+  `memoire-mirror-ssh` gives it the private key (`id_ed25519`) and the
+  pinned host key (`known_hosts`). It uses its node's network, because the
+  landing zone's sshd accepts that identity from node addresses only. A
+  missing Secret, a changed host key or an unreachable HL3 fails the Job;
+  `CronJobRunFailed` then fires after its 5 min hold.
 - Failback to HL3 (the hub prefers HL3 but never moves on its own). RWO
   allows sharing on one node, not attachment on two, and a running custody
   Job keeps the volume on the old node, so drain first:

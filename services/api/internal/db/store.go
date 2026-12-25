@@ -4,6 +4,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -448,6 +450,17 @@ type ObservationFilter struct {
 	// default: an accepted row whose accept transition was rendered by an
 	// `agent:*` actor is feed-INELIGIBLE. See agentAcceptedExclusion.
 	IncludeAgentAccepted bool `json:"include_agent_accepted,omitempty"`
+	// ExcludeOwnReads leaves out the captures of Memoire's own reads
+	// (Fibery #3097): a search echoes the text it found, so its capture
+	// matches the next search as well as the evidence does. The search,
+	// timeline and context routes set it unless the request says
+	// include_memoire_reads; store-internal callers and by-id reads never do.
+	// See ownReadExclusion.
+	ExcludeOwnReads bool `json:"exclude_own_reads,omitempty"`
+	// ExcludeProjects leaves out the hits of these projects (Fibery #3055):
+	// exact keys, or every key that starts with an entry's text before its
+	// final `*`. Case does not count. See projectExclusion.
+	ExcludeProjects []string `json:"exclude_projects,omitempty"`
 }
 
 type ObservationReviewLogFilter struct {
@@ -2259,12 +2272,14 @@ func RecordProjectRoot(ctx context.Context, tx *sql.Tx, eng Engine, project stri
 //     ones it could not, such as a worktree whose main checkout is out of
 //     reach.) With any other source the key is a guess on the directory's name
 //     and may be another project's, so the conflict stays visible.
+//   - With the source scratch, nothing identifies the directory: every such
+//     directory shares one key, and none is its home.
 //   - A root from the registry is where the operator says it is, never a copy.
 func isRepositoryCopy(root, source string) bool {
 	if source == "registry" {
 		return false
 	}
-	if strings.HasPrefix(root, "/dev/shm/") {
+	if source == "scratch" || strings.HasPrefix(root, "/dev/shm/") {
 		return true
 	}
 	parents := strings.Split(root, "/")
@@ -3937,7 +3952,8 @@ const (
 )
 
 func (s *Store) searchFTS(ctx context.Context, match string, filter ObservationFilter, limit int) ([]SearchHit, error) {
-	base, gate, filterArgs := observationWhereSplit(filter, "o")
+	base, filterArgs := observationWhereSplit(filter, "o")
+	gate, gateArgs := observationGate(filter, "o")
 	if s.engine == EnginePostgres && s.hasPGSearch && gate != "" {
 		// The feed actor-gate is fail-closed and rides every shape (D257:
 		// the predicate stays exclusion-shaped until a deliberate ruling
@@ -3955,12 +3971,15 @@ func (s *Store) searchFTS(ctx context.Context, match string, filter ObservationF
 		// (a20 = A, round-3 F4). The other branches keep the single
 		// query: the tsvector twin hoists the anti-join clean (no
 		// heap_filter either way), and the SQLite FTS lane's early-stop
-		// rank order is not the property at risk.
-		return s.searchBM25TwoStage(ctx, match, base, filterArgs, limit)
+		// rank order is not the property at risk. The other gate
+		// predicates (observationGate) read text patterns the index cannot
+		// push down either, and ride the same way.
+		return s.searchBM25TwoStage(ctx, match, base, filterArgs, filter, limit)
 	}
 	where := base
 	if gate != "" {
 		where = base + " AND " + gate
+		filterArgs = append(filterArgs, gateArgs...)
 	}
 	var query string
 	var args []any
@@ -4084,7 +4103,10 @@ var bm25TwoStageWindowCap = 100000
 // pdb.score is float4, and float4 → float8 is exact) — so the order is
 // the total order and the read returns exactly the top-k eligible rows
 // of the single-query form.
-func bm25TwoStageQuerySQL(base string) string {
+//
+// gate is observationGate over the alias r: the window carries every column
+// the gate's predicates read.
+func bm25TwoStageQuerySQL(base, gate string) string {
 	return `WITH w AS (` + bm25SearchHeadPG + base + bm25SearchTailPG + `),
 	wn AS (SELECT count(*) AS n FROM w)
 	SELECT g.id, g.session_id, g.project, g.kind, g.review_state,
@@ -4099,7 +4121,7 @@ func bm25TwoStageQuerySQL(base string) string {
 		FROM w r(id, session_id, project, kind, review_state,
 			source_adapter, event_type, text, snippet, occurred_at_epoch,
 			score, noise_candidate, can_instruct, provenance, derivation_run_id)
-		WHERE ` + agentAcceptedExclusion("r") + `
+		WHERE ` + gate + `
 		UNION ALL
 		SELECT NULL, NULL::text, NULL::text, NULL::text, NULL::text, NULL::text,
 			NULL::text, NULL::text, NULL::text, NULL::bigint, NULL::float8,
@@ -4132,13 +4154,13 @@ var bm25TwoStageAfterWindow func(ctx context.Context, s *Store, m int, n int)
 // executed (round-4 F7) — while the top keeps underfilling; at the cap
 // the read falls back to the single-query form (the gate in the inner's
 // WHERE — the pre-a20 shape).
-func (s *Store) searchBM25TwoStage(ctx context.Context, match, base string, filterArgs []any, limit int) ([]SearchHit, error) {
+func (s *Store) searchBM25TwoStage(ctx context.Context, match, base string, filterArgs []any, filter ObservationFilter, limit int) ([]SearchHit, error) {
 	m := 4 * limit
 	if m < 100 {
 		m = 100
 	}
 	for {
-		hits, n, err := s.bm25TwoStageRead(ctx, match, base, filterArgs, m, limit)
+		hits, n, err := s.bm25TwoStageRead(ctx, match, base, filterArgs, filter, m, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -4166,7 +4188,7 @@ func (s *Store) searchBM25TwoStage(ctx context.Context, match, base string, filt
 		if m >= bm25TwoStageWindowCap {
 			// Pathological exclusion density: fall back to the single
 			// query — exact, the pre-a20 plan.
-			return s.bm25GateedRead(ctx, match, base, filterArgs, limit)
+			return s.bm25GateedRead(ctx, match, base, filterArgs, filter, limit)
 		}
 		next := 4 * m
 		if next > bm25TwoStageWindowCap {
@@ -4180,12 +4202,15 @@ func (s *Store) searchBM25TwoStage(ctx context.Context, match, base string, filt
 // returns the gated hits (≤ k) and the window's occupancy (the sentinel
 // row; -1 when the sentinel was cut by the LIMIT — which only happens
 // when k real rows survived, i.e. the occupancy is not needed).
-func (s *Store) bm25TwoStageRead(ctx context.Context, match, base string, filterArgs []any, m, k int) ([]SearchHit, int, error) {
-	args := make([]any, 0, len(filterArgs)+3)
+func (s *Store) bm25TwoStageRead(ctx context.Context, match, base string, filterArgs []any, filter ObservationFilter, m, k int) ([]SearchHit, int, error) {
+	gate, gateArgs := observationGate(filter, "r")
+	args := make([]any, 0, len(filterArgs)+len(gateArgs)+3)
 	args = append(args, ftsToMatchText(match))
 	args = append(args, filterArgs...)
-	args = append(args, m, k)
-	rows, err := s.rdb.QueryContext(ctx, bm25TwoStageQuerySQL(base), args...)
+	args = append(args, m)
+	args = append(args, gateArgs...)
+	args = append(args, k)
+	rows, err := s.rdb.QueryContext(ctx, bm25TwoStageQuerySQL(base, gate), args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -4237,12 +4262,14 @@ func (s *Store) bm25TwoStageRead(ctx context.Context, match, base string, filter
 // WHERE (the pre-a20 plan: the full candidate fetch with the hash
 // anti-join). Exact; the fallback of searchBM25TwoStage past the window
 // cap.
-func (s *Store) bm25GateedRead(ctx context.Context, match, base string, filterArgs []any, limit int) ([]SearchHit, error) {
-	args := make([]any, 0, len(filterArgs)+2)
+func (s *Store) bm25GateedRead(ctx context.Context, match, base string, filterArgs []any, filter ObservationFilter, limit int) ([]SearchHit, error) {
+	gate, gateArgs := observationGate(filter, "o")
+	args := make([]any, 0, len(filterArgs)+len(gateArgs)+2)
 	args = append(args, ftsToMatchText(match))
 	args = append(args, filterArgs...)
+	args = append(args, gateArgs...)
 	args = append(args, limit)
-	rows, err := s.rdb.QueryContext(ctx, bm25SearchHeadPG+base+" AND "+agentAcceptedExclusion("o")+bm25SearchTailPG, args...)
+	rows, err := s.rdb.QueryContext(ctx, bm25SearchHeadPG+base+" AND "+gate+bm25SearchTailPG, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -4647,14 +4674,13 @@ func getObservationForReview(ctx context.Context, tx dbtx, id int64) (Observatio
 }
 
 // observationWhereSplit is observationWhere's clause builder split around
-// the feed actor-gate: it returns the pushable base (every clause except
-// the gate) and the gate itself ("" when the caller opted in or the
-// shape's band cannot carry accepted rows). observationWhere is their
+// the gate (observationGate): it returns the pushable base, every clause
+// except the gate. observationWhere is their
 // byte-identical join — the gate is appended last in the builder's
 // clause order — so no other caller's SQL text changes. The PG bm25
 // search uses the split form to keep the gate OUT of the inner read
 // (a20 = A, round-3 F4).
-func observationWhereSplit(filter ObservationFilter, alias string) (string, string, []any) {
+func observationWhereSplit(filter ObservationFilter, alias string) (string, []any) {
 	var clauses []string
 	var args []any
 	if filter.Project != "" {
@@ -4731,6 +4757,15 @@ func observationWhereSplit(filter ObservationFilter, alias string) (string, stri
 	if !filter.IncludeNoise {
 		clauses = append(clauses, alias+`.noise_candidate = 0`)
 	}
+	return strings.Join(clauses, " AND "), args
+}
+
+// observationGate is the part of a read's predicate that no index can answer,
+// joined, or "" when nothing gates the read. alias names a row source that
+// carries id, project, source_adapter, event_type and text.
+func observationGate(filter ObservationFilter, alias string) (string, []any) {
+	var gates []string
+	var args []any
 	// Feed actor-gate (triage lane v1, R-D). Exclusion-shaped and
 	// fail-closed: a row is feed-INELIGIBLE iff its accept transition was
 	// rendered by an `agent:*` actor. Rules-born accepted rows carry NO
@@ -4743,18 +4778,47 @@ func observationWhereSplit(filter ObservationFilter, alias string) (string, stri
 	// (`GET /v1/observations?review_state=accepted`) as well as the default
 	// injection band.
 	if !filter.IncludeAgentAccepted && reviewStateBandIncludesAccepted(filter) {
-		return strings.Join(clauses, " AND "), agentAcceptedExclusion(alias), args
+		gates = append(gates, agentAcceptedExclusion(alias))
 	}
-	return strings.Join(clauses, " AND "), "", args
+	if filter.ExcludeOwnReads {
+		gates = append(gates, ownReadExclusion(alias))
+	}
+	if len(filter.ExcludeProjects) > 0 {
+		clause, clauseArgs := projectExclusion(filter.ExcludeProjects, alias)
+		gates = append(gates, clause)
+		args = append(args, clauseArgs...)
+	}
+	return strings.Join(gates, " AND "), args
+}
+
+// projectExclusion leaves out the listed projects. An entry that ends with `*`
+// stands for every key that starts with the text before it.
+func projectExclusion(entries []string, alias string) (string, []any) {
+	var clauses []string
+	var keys, args []any
+	for _, entry := range entries {
+		entry = strings.ToLower(entry)
+		if prefix, ok := strings.CutSuffix(entry, "*"); ok {
+			clauses = append(clauses, `substr(lower(`+alias+`.project), 1, ?) <> ?`)
+			args = append(args, utf8.RuneCountInString(prefix), prefix)
+			continue
+		}
+		keys = append(keys, entry)
+	}
+	if len(keys) > 0 {
+		clauses = append(clauses, `lower(`+alias+`.project) NOT IN (`+placeholders(len(keys))+`)`)
+		args = append(args, keys...)
+	}
+	return strings.Join(clauses, " AND "), args
 }
 
 // observationWhere is observationWhereSplit combined: base + the gate,
 // byte-identical to the pre-split clause join (the gate is the builder's
 // last clause), so every caller of this function sees unchanged SQL.
 func observationWhere(filter ObservationFilter, alias string) (string, []any) {
-	base, gate, args := observationWhereSplit(filter, alias)
-	if gate != "" {
-		return base + " AND " + gate, args
+	base, args := observationWhereSplit(filter, alias)
+	if gate, gateArgs := observationGate(filter, alias); gate != "" {
+		return base + " AND " + gate, append(args, gateArgs...)
 	}
 	return base, args
 }
@@ -4779,6 +4843,29 @@ func agentAcceptedExclusion(alias string) string {
 		WHERE rl.observation_id = ` + alias + `.id
 		  AND rl.to_state = 'accepted'
 		  AND rl.actor LIKE 'agent:%')`
+}
+
+// ownReadMark is what the capture adapters write in the payload of an event
+// that is Memoire reading itself, as the search text of the event shows it.
+// Inside a JSON string the quotes are escaped, so a captured text that merely
+// quotes the mark does not match.
+const ownReadMark = `"source_tool":"memoire"`
+
+// ownReadExclusion leaves out the captures of Memoire's own reads. Events are
+// known by the adapters' mark. Those captured before the mark existed are
+// known by the name of the tool, wherever the harness writes it: nothing is
+// rewritten. A Codex result of that time holds only the id of its call and
+// stays visible.
+func ownReadExclusion(alias string) string {
+	adapter, event, text := `COALESCE(`+alias+`.source_adapter, '')`, `COALESCE(`+alias+`.event_type, '')`, alias+`.text`
+	return `NOT (
+		(` + adapter + ` = 'claude-code' AND ` + event + ` LIKE 'claude_%ToolUse%' AND ` + text + ` LIKE 'Claude Code hook event=% tool=mcp__memoire__%')
+		OR (` + adapter + ` = 'codex-cli' AND ` + event + ` IN ('codex_item', 'codex_tool_call', 'codex_tool_result', 'codex_developer_message') AND ` + text + ` LIKE '%` + ownReadMark + `%')
+		OR (` + adapter + ` = 'codex-cli' AND ` + event + ` = 'codex_item' AND ` + text + ` LIKE '%"server":"memoire"%')
+		OR (` + adapter + ` = 'codex-cli' AND ` + event + ` = 'codex_tool_call' AND (` + text + ` LIKE '%"namespace":"mcp__memoire"%' OR ` + text + ` LIKE '%"name":"mcp__memoire__%'))
+		OR (` + adapter + ` = 'codex-cli' AND ` + event + ` = 'codex_developer_message' AND ` + text + ` LIKE '%{"content":[{"text":"# [memoire] %')
+		OR (` + adapter + ` = 'pi' AND ` + text + ` LIKE '%"toolName":"mcp__memoire__%')
+		OR (` + adapter + ` = 'opencode' AND ` + event + ` LIKE 'opencode_tool_%' AND ` + text + ` LIKE '%"tool":"memoire_memoire_%'))`
 }
 
 func derivationRunWhere(filter DerivationRunFilter) (string, []any) {
@@ -5130,7 +5217,24 @@ func projectText(in EventInput, payload json.RawMessage) string {
 	if len(payload) > 0 && string(payload) != "{}" {
 		payloadText = string(payload)
 	}
-	return strings.TrimSpace(strings.Join([]string{in.Project, in.SourceAdapter, in.EventType, in.CWD, in.Text, payloadText}, " "))
+	parts := []string{in.Project, in.SourceAdapter, in.EventType, in.CWD, in.Text, payloadText}
+	if markedOwnRead(payload) {
+		// Ahead of the payload: a long result is cut (BoundSearchText), and
+		// the mark must not go with its end.
+		parts = slices.Insert(parts, 5, "{"+ownReadMark+"}")
+	}
+	return strings.TrimSpace(strings.Join(parts, " "))
+}
+
+// markedOwnRead reports whether an adapter marked the event as Memoire's own read.
+func markedOwnRead(payload json.RawMessage) bool {
+	if !bytes.Contains(payload, []byte(`"source_tool"`)) {
+		return false
+	}
+	var mark struct {
+		SourceTool string `json:"source_tool"`
+	}
+	return json.Unmarshal(payload, &mark) == nil && mark.SourceTool == "memoire"
 }
 
 func claudeUserPromptText(in EventInput, payload json.RawMessage) (string, bool) {

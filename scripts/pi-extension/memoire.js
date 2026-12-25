@@ -131,7 +131,7 @@ export async function resolveProject(cwd) {
   if (enabled.stdout.trim() === "off") return null;
   const r = await run(resolverScript(), ["--verbose", cwd], { timeoutMs: RESOLVER_TIMEOUT_MS });
   const [key = "", root = "", source = ""] = r.code === 0 ? r.stdout.trim().split("\t") : [];
-  return { key: key || path.basename(cwd) || cwd, root, source };
+  return { key: key || "scratch", root, source };
 }
 
 // Image data is replaced by a marker; everything else of the entry is kept.

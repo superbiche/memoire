@@ -64,7 +64,7 @@ bounded() { local s="$1"; shift; timeout -k 1 "$s" "$@"; }
 plain_path() { [[ "$1" =~ ^/[A-Za-z0-9._/+@-]+$ ]]; }
 
 # Same resolver helpers as memoire-capture-claude.sh (liaison:D238/D239):
-# fail-open to basename, kill switch only on an explicit "off".
+# fail-open to `scratch`, kill switch only on an explicit "off".
 MRP_KEY="" MRP_ROOT="" MRP_SOURCE=""
 memoire_resolve_v() {
   local out
@@ -73,9 +73,7 @@ memoire_resolve_v() {
     IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
   fi
   if [[ -z "$MRP_KEY" ]]; then
-    local d="${2:-$1}"
-    MRP_KEY="$(basename "$d" 2>/dev/null)" || MRP_KEY="$d"
-    MRP_ROOT="" MRP_SOURCE=""
+    MRP_KEY="scratch" MRP_ROOT="" MRP_SOURCE=""
   fi
 }
 memoire_capture_off() {
@@ -123,12 +121,14 @@ fi
 
 proj_cwd="$(jq -r '.cwd // .project_dir // empty' "$payload_file")"
 [[ -n "$proj_cwd" ]] || proj_cwd="${CLAUDE_PROJECT_DIR:-$PWD}"
-if memoire_capture_off "$proj_cwd"; then
+if memoire_capture_off "$proj_cwd" \
+   || { [[ -n "${CLAUDE_PROJECT_DIR:-}" && "$CLAUDE_PROJECT_DIR" != "$proj_cwd" ]] \
+        && memoire_capture_off "$CLAUDE_PROJECT_DIR"; }; then
   log "skip: capture off (kill switch) cwd=$proj_cwd"; rm -f "$payload_file"; exit 0
 fi
 PROJECT="${MEMOIRE_PROJECT:-}"
 if [[ -z "$PROJECT" ]]; then
-  memoire_resolve_v "$proj_cwd"
+  memoire_resolve_v "$proj_cwd" "${CLAUDE_PROJECT_DIR:-}"
   PROJECT="$MRP_KEY"
 fi
 session_id="$(jq -r '.session_id // empty' "$payload_file")"

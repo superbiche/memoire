@@ -57,7 +57,7 @@
 # sub-agent file the parent transcript's home: its cursor's session_homes, else
 # its first non-sidechain cwd for that session id; the sub-agent's own first cwd
 # only when the parent transcript is absent, for that run, never recorded),
-# with basename as the fail-open fallback (MEMOIRE_PROJECT still overrides).
+# with `scratch` as the fail-open fallback (MEMOIRE_PROJECT still overrides).
 #
 # Long turns (operator ruling 2026-10-02: truncation is a capture failure).
 # A turn of at most 6000 characters is ONE event. A longer turn is a
@@ -166,7 +166,7 @@ MEMOIRE_HOME_DIR="${MEMOIRE_HOME:-$HOME/.memoire}"
 CURSOR_DIR="${MEMOIRE_CAPTURE_CURSOR_DIR:-$MEMOIRE_HOME_DIR/capture-cursors/cc-transcripts}"
 
 # Resolve a project id via the shared paths->id resolver (liaison:D238/liaison:D239),
-# fail-open to basename. Sets MRP_KEY/MRP_ROOT/MRP_SOURCE — globals, not
+# fail-open to `scratch`. Sets MRP_KEY/MRP_ROOT/MRP_SOURCE — globals, not
 # command substitution (a subshell would drop root/source, which ride the
 # queue write for identity-conflict detection, liaison:D239 item 4).
 #   memoire_resolve_v <event-dir> [session-home-dir]
@@ -178,9 +178,7 @@ memoire_resolve_v() {
     IFS=$'\t' read -r MRP_KEY MRP_ROOT MRP_SOURCE <<<"$out"
   fi
   if [[ -z "$MRP_KEY" ]]; then
-    local d="${2:-$1}"
-    MRP_KEY="$(basename "$d" 2>/dev/null)" || MRP_KEY="$d"
-    MRP_ROOT="" MRP_SOURCE=""
+    MRP_KEY="scratch" MRP_ROOT="" MRP_SOURCE=""
   fi
 }
 

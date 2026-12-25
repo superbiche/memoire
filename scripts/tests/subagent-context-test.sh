@@ -67,7 +67,7 @@ export TMPDIR="$SCRATCH/tmp"; mkdir -p "$TMPDIR"
 export TZ=UTC
 unset MEMOIRE_PROJECT MEMOIRE_CAPTURE MEMOIRE_ATTRIB_FORK MEMOIRE_SUBAGENT_MAX_CHARS MEMOIRE_SUBAGENT_MAX_ENTRIES
 LOGF="$MEMOIRE_HOME/hooks/subagent.log"
-PROJ="$SCRATCH/proj"; mkdir -p "$PROJ"
+PROJ="$SCRATCH/proj"; mkdir -p "$PROJ"; printf 'project: proj\n' > "$PROJ/.memoire"
 
 # N5: wall-time limits scale with a baseline measured now (a fixed jq workload, best of 3;
 # 150 ms on the development workstation): limit x baseline/150, clamped to [1.0, 3.0].
