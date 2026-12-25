@@ -447,6 +447,52 @@ func TestTwoClientsShareAKey(t *testing.T) {
 		{"/globex/web", "web", "/acme/web", true},
 		{"/globex/web", "web", "/globex/web", false},
 		{"/globex/web", "web", "", false},
+		// Worktrees with shared keys: namedAfter(h.CWD) disambiguates before
+		// falling back to multi, even when the session's own key is the shared
+		// key (Fibery #4356).
+		{"/acme/api", "web", "/worktrees/acme-web/topic", false},
+		{"/acme/api", "web", "/.worktrees/acme-web-fix", false},
+		{"/acme/api", "web", "/worktrees/globex-web/topic", true},
+		{"/acme/api", "web", "/.worktrees/globex-web-fix", true},
+		{"/acme/api", "shared-name", "/worktrees/front-app/topic", true},
+		{"/acme/api", "shared-name", "/worktrees/acme-api/topic", false},
+		{"/acme/web", "web", "/worktrees/acme-web/topic", false},
+		{"/acme/web", "web", "/worktrees/globex-web/topic", true},
+		{"/acme/web", "web", "/.worktrees/globex-web-fix", true},
+		{"/acme/web", "web", "/worktrees/web/topic", false},
+		{"/globex/infra", "web", "/worktrees/globex-web/topic", false},
+		{"/globex/infra", "web", "/worktrees/acme-web/topic", true},
+		{"/globex/infra", "shared-name", "/worktrees/acme-api/topic", true},
+		{"/globex/web", "web", "/worktrees/globex-web/topic", false},
+		{"/globex/web", "web", "/.worktrees/globex-web-fix", false},
+		{"/globex/web", "web", "/worktrees/acme-web/topic", true},
+		{"/globex/web", "web", "/.worktrees/acme-web-fix", true},
+		// A third client or operator worktree carrying a multi-shared key is
+		// kept for its own owner and left out for everyone else; empty,
+		// unowned, or ambiguous CWDs stay blocked via the multi fallback.
+		{"/src/shop", "web", "/worktrees/shop/topic", false},
+		{"/src/shop", "web", "/src/shop/web", false},
+		{"/src/shop", "web", "/worktrees/acme-web/topic", true},
+		{"/src/shop", "web", "/worktrees/globex-web/topic", true},
+		{"/src/shop", "web", "/worktrees/web/topic", true},
+		{"/src/shop", "web", "/worktrees/unknown/topic", true},
+		{"/src/shop", "web", "/src/unowned", true},
+		{"/src/shop", "web", "", true},
+		{"/acme/api", "web", "/worktrees/shop/topic", true},
+		{"/acme/api", "web", "/src/shop/web", true},
+		{"/src/tools", "web", "/worktrees/tools/topic", false},
+		{"/src/tools", "web", "/worktrees/acme-web/topic", true},
+		{"/src/tools", "web", "/worktrees/globex-web/topic", true},
+		{"/src/tools", "web", "/worktrees/web/topic", true},
+		{"/src/tools", "web", "/worktrees/infra/topic", true},
+		{"/src/tools", "web", "/worktrees/unknown/topic", true},
+		{"/src/tools", "web", "/src/unowned", true},
+		// A key shared between one client and the operator still blocks that
+		// client's uniquely named worktree when the operator's session shares
+		// the key.
+		{"/src/infra", "infra", "/worktrees/infra-g/topic", true},
+		{"/src/infra", "infra", "/worktrees/infra/topic", false},
+		{"/globex/infra", "infra", "/worktrees/infra-g/topic", false},
 	} {
 		if got := foreignTo(clients, sess(dev+tc.session)).has(hit(tc.project, tc.cwd)); got != tc.out {
 			t.Errorf("a session in %s, %q captured in %q: left out %v, want %v", tc.session, tc.project, tc.cwd, got, tc.out)
@@ -454,14 +500,15 @@ func TestTwoClientsShareAKey(t *testing.T) {
 	}
 
 	// End to end, each failure mode through handleSearch. The stored list carries
-	// globex's plain-key captures, both clients' shared-key captures (one with a
-	// directory, one an old hub would send without), and an acme capture of its
-	// own.
+	// globex's plain-key captures, both clients' shared-key captures (regular
+	// repos and uniquely named worktrees), and an acme capture of its own.
 	stored := []string{
 		"infra-g " + dev + "/globex/infra",
 		"front " + dev + "/globex/front-app",
 		"web " + dev + "/globex/web",
+		"web " + dev + "/worktrees/globex-web/topic",
 		"web " + dev + "/acme/web",
+		"web " + dev + "/worktrees/acme-web/topic",
 		"acme-api",
 	}
 	serve := func(session string) string {
@@ -471,18 +518,29 @@ func TestTwoClientsShareAKey(t *testing.T) {
 	}
 	for _, session := range []string{"/acme/web", "/acme/api"} {
 		text := serve(session)
-		for _, want := range []string{"[4]", "[5]"} { // acme's own captures
+		for _, want := range []string{"[5]", "[6]", "[7]"} { // acme's own captures
 			if !strings.Contains(text, want) {
 				t.Errorf("a session in %s must be served %s:\n%s", session, want, text)
 			}
 		}
-		for _, unwanted := range []string{"[1]", "[2]", "[3]"} { // globex's
+		for _, unwanted := range []string{"[1]", "[2]", "[3]", "[4]"} { // globex's
 			if strings.Contains(text, unwanted) {
 				t.Errorf("a session in %s must not be served %s:\n%s", session, unwanted, text)
 			}
 		}
-		if !strings.Contains(text, "3 of the first 4 hits") {
+		if !strings.Contains(text, "4 of the first 4 hits") {
 			t.Errorf("a session in %s must count the left-out hits:\n%s", session, text)
+		}
+	}
+	text := serve("/globex/web")
+	for _, want := range []string{"[1]", "[2]", "[3]", "[4]"} { // globex's own captures
+		if !strings.Contains(text, want) {
+			t.Errorf("a session in /globex/web must be served %s:\n%s", want, text)
+		}
+	}
+	for _, unwanted := range []string{"[5]", "[6]", "[7]"} { // acme's
+		if strings.Contains(text, unwanted) {
+			t.Errorf("a session in /globex/web must not be served %s:\n%s", unwanted, text)
 		}
 	}
 }
