@@ -20,13 +20,15 @@ export MEMOIRE_HOME="$W/mh"
 unset MEMOIRE_CAPTURE MEMOIRE_CAPTURE_PI
 export MEMOIRE_NODE="$NODE_REAL"
 LOG="$MEMOIRE_HOME/log/capture-pi-tick.log"
+# shellcheck source=test-clock.sh
+source "$ROOT/scripts/tests/test-clock.sh"
 fails=0
 check() { if ! eval "$2"; then echo "FAIL: $1"; fails=$((fails+1)); fi; }
 
 cat > "$W/adapter.mjs" <<'JS'
 import fs from "node:fs";
 fs.appendFileSync(process.env.CALLS, process.argv.slice(2).join(" ") + "\n");
-if (process.env.HANG) { process.on("SIGTERM", () => {}); await new Promise((r) => setTimeout(r, 30000)); }
+if (process.env.HANG) { process.on("SIGTERM", () => {}); fs.writeFileSync(process.env.HANG, ""); await new Promise((r) => setTimeout(r, 600000)); }
 console.error("memoire-capture-pi: queue write failed: kind=agent session=x");
 console.log(process.env.SUMMARY ?? "2\t9\t1\t0\t0\t3\t0\tprimary\t4");
 JS
@@ -56,9 +58,11 @@ MEMOIRE_NODE="$W/no-such-node" MEMOIRE_CAPTURE_PI=on "$TICK"; check "node missin
 check "a running tick is not overlapped" 'tail -n 1 "$LOG" | grep -q "skipped=locked"'
 
 # bound: a hung adapter that ignores TERM is killed; the tick still exits 0 and logs timed_out
-start=$(date +%s)
-HANG=1 MEMOIRE_PI_TICK_TIMEOUT=2 MEMOIRE_PI_TICK_KILL_S=1 MEMOIRE_CAPTURE_PI=on "$TICK"; rc=$?
-check "hung adapter: tick exits 0 within the bound" '[[ $rc == 0 && $(( $(date +%s) - start )) -le 6 ]] && tail -n 1 "$LOG" | grep -q "timed_out=1"'
+# (the bound is over when the adapter hangs; the adapter would hang for ten minutes)
+timeout_install "$W/bound" "$MEMOIRE_CAPTURE_PI_BIN" "$W/hangs"
+rc=0; PATH="$W/bound:$PATH" HANG="$W/hangs" MEMOIRE_PI_TICK_TIMEOUT=2 MEMOIRE_PI_TICK_KILL_S=1 MEMOIRE_CAPTURE_PI=on "$TICK" || rc=$?
+check "hung adapter: it runs once, under the bound and the kill delay of the tick" '[[ "$(cut -d" " -f1-5 "$W/bound/timeout.args")" == "-k 1 2 $NODE_REAL $MEMOIRE_CAPTURE_PI_BIN" ]]'
+check "hung adapter: the KILL ends it, the tick exits 0" '[[ $rc == 0 ]] && tail -n 1 "$LOG" | grep -q " rc=137 timed_out=1"'
 
 # a lock the tick cannot take: it refuses to run (it used to proceed unlocked)
 rm -f "$CALLS"; mkdir -p "$MEMOIRE_HOME/capture-pi-tick.lock.d"

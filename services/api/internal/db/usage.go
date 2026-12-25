@@ -10,9 +10,9 @@ import (
 	"strings"
 )
 
-// EventTypeMemoryUsage is the attribution-at-Stop event
-// (docs/rework/retrieval-consumer/attribution-at-stop.md): one per operator
-// turn that consulted memory, written by scripts/memoire-attribute-claude.py.
+// EventTypeMemoryUsage is the attribution-at-Stop event (docs/RUNBOOK.md,
+// "Attribution at Stop"): one per operator turn that consulted memory, written
+// by scripts/memoire-attribute-claude.py.
 // Its payload carries per-served-id verdicts; Ingest projects them into
 // observation_usage (schema/0019) so the review surfaces can show, per
 // observation, how the consuming agents said they used it.

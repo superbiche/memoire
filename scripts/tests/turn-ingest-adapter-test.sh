@@ -45,6 +45,10 @@ CODEX_FIXTURE="$ROOT/tests/foreign/fixtures/codex-rollout-sample.jsonl"
 
 command -v jq >/dev/null || { echo "SKIP: jq not available"; exit 0; }
 
+# `set -e` ends the test without a word when a command in an assignment fails: name the line.
+# And no reader below leaves its pipe early (head -1, awk's exit): under pipefail the writer
+# then dies of SIGPIPE as soon as it has more than a pipe holds, and the test exits 141.
+trap 'echo "FAIL: line $LINENO: exit $?" >&2' ERR
 fail() {
   echo "FAIL: $1" >&2
   exit 1
@@ -142,13 +146,13 @@ cat > "$REG" <<'JSON'
 JSON
 
 codex_proj="$(MEMOIRE_PROJECTS_REGISTRY="$REG" "$CODEX_SCRIPT" --dry-run "$TURN_FIXTURE" 2>/dev/null \
-  | jq -r 'select(.event_type=="codex_assistant_turn") | .project' | head -1)"
+  | jq -rs 'map(select(.event_type=="codex_assistant_turn"))[0].project')"
 [[ "$codex_proj" == "codex-mapped" ]] \
   || fail "codex adapter must resolve session cwd through the registry (got '$codex_proj')"
 
 # --project override still beats the registry.
 codex_forced="$(MEMOIRE_PROJECTS_REGISTRY="$REG" "$CODEX_SCRIPT" --dry-run --project forced "$TURN_FIXTURE" 2>/dev/null \
-  | jq -r 'select(.event_type=="codex_assistant_turn") | .project' | head -1)"
+  | jq -rs 'map(select(.event_type=="codex_assistant_turn"))[0].project')"
 [[ "$codex_forced" == "forced" ]] || fail "codex --project override must beat the registry"
 
 # ============================================================================
@@ -234,7 +238,7 @@ qcalls() { grep -ac '^CALL' "$QLOG" 2>/dev/null || true; }
 # `|| true`: under pipefail, `qrender | grep -q` fails when grep exits early
 # and tr dies of SIGPIPE, for a log that DOES hold the pattern.
 qrender() { tr '\0' ' ' < "$QLOG" || true; }
-cursor_of() { ls "$1"/*.json 2>/dev/null | head -1; }
+cursor_of() { local f; for f in "$1"/*.json; do [[ ! -e "$f" ]] || printf '%s\n' "$f"; break; done; }
 
 # --- (a) first --tail pass on a cursorless file captures EVERYTHING ----------
 T="$WORK/t.jsonl"
@@ -456,7 +460,7 @@ WT_CWD=/tmp/memoire-sa-wt
 # whose argv contains <needle>.
 qfield() {
   grep -a -- "$1" "$QLOG" | tr '\0' '\037' \
-    | awk -F'\037' -v k="$2" '{for (i = 1; i < NF; i++) if ($i == k) { print $(i + 1); exit }}'
+    | awk -F'\037' -v k="$2" '{for (i = 1; i < NF && !done; i++) if ($i == k) { print $(i + 1); done = 1 }}'
 }
 qhas() { grep -qa -- "$1" "$QLOG"; }
 qcount_of() { grep -ac -- "$1" "$QLOG" || true; }
@@ -631,12 +635,12 @@ command -v python3 >/dev/null || { echo "turn-ingest-adapter-test: OK (part 4 sk
 qf() {
   tr '\0' '\037' < "$QLOG" | awk -F'\037' -v e="$1" -v k="$2" '
     { hit = 0; for (i = 1; i < NF; i++) if ($i == "-source-event-id" && $(i + 1) == e) hit = 1
-      if (hit) for (i = 1; i < NF; i++) if ($i == k) { print $(i + 1); exit } }'
+      if (hit) for (i = 1; i < NF && !done; i++) if ($i == k) { print $(i + 1); done = 1 } }'
 }
 # long_text <total-chars> <out-prefix>: writes <out-prefix>.full/.first/.rest
 # (UTF-8, no trailing newline). Multi-byte characters straddle the 6000 boundary.
 long_text() {
-  python3 - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" <<'PY'
 import sys
 n = int(sys.argv[1]); pre = sys.argv[2]
 unit = "abcdéèà日本語🙂xyz"
@@ -695,10 +699,10 @@ for call in data.split(b"\nCALL\0"):
                 out.append(a.decode("utf-8", "replace"))
         print("|".join(out)); break
 PY
-qskel() { python3 "$WORK/qskel.py" "$QLOG" "$1"; }
+qskel() { python3 -I "$WORK/qskel.py" "$QLOG" "$1"; }
 # Convergence fixtures, one JSON line per case (session C1, cwd $LCWD).
 build_conv_fixtures() { # out-dir cwd   → <dir>/CV.jsonl and <dir>/<case>.full
-  python3 - "$1" "$2" <<'PY'
+  python3 -I - "$1" "$2" <<'PY'
 import sys, json
 d, cwd = sys.argv[1], sys.argv[2]
 cases = [
@@ -787,12 +791,12 @@ assert first + rest == expect, "first + rest != source (%d + %d vs %d bytes)" % 
 assert rest == full[k:].encode("utf-8"), "continuation is not source[offset:]"
 PY
 for c in nl2 nl1 nlmany mb emoji mixed trail nul; do
-  qget() { python3 "$WORK/qget.py" "$QLOG" "$1" "$2" "$3"; }
+  qget() { python3 -I "$WORK/qget.py" "$QLOG" "$1" "$2" "$3"; }
   qget "cc-turn:C1:$c" -text "$WORK/cv.$c.first"
   tfn="$(qf "cc-turn:C1:$c:rest" -text-file)" || true
   off="$(qf "cc-turn:C1:$c:rest" -payload-json | jq -r .text_offset)" || true
   [[ -n "$tfn" ]] || fail "$c: a continuation is expected"
-  python3 "$WORK/f4check.py" "$CV/$c.full" "$WORK/cv.$c.first" "$WORK/tf/$(basename "$tfn")" "$off" "$c" \
+  python3 -I "$WORK/f4check.py" "$CV/$c.full" "$WORK/cv.$c.first" "$WORK/tf/$(basename "$tfn")" "$off" "$c" \
     || fail "$c: first + continuation must equal the source text (text_offset $off)"
 done
 # a boundary newline pair moves the offset below 6000: the stripped newlines open the continuation
@@ -834,7 +838,7 @@ same_file "$WORK/tf/$(basename "$(qf cc-compact:L2:c1:rest -text-file)")" "$LD/c
 [[ "$(qf cc-compact:L2:c1:rest -project)" == "$(qf cc-compact:L2:c1 -project)" ]] || fail "compaction continuation project"
 
 # --- a 300,000-byte text is queued without an argv failure -------------------
-python3 - "$LD/big" <<'PY'
+python3 -I - "$LD/big" <<'PY'
 import sys
 t = ("日本語é🙂abc" * 40000)[:300000]   # 300000 characters, well over 400 KB of UTF-8
 open(sys.argv[1] + ".full", "w", encoding="utf-8", newline="").write(t)

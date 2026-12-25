@@ -3,7 +3,7 @@
 
 BEGIN;
 
--- Attribution at Stop (docs/rework/retrieval-consumer/attribution-at-stop.md):
+-- Attribution at Stop (docs/RUNBOOK.md, "Attribution at Stop"):
 -- the per-observation usage projection of `memory_usage` events. One row per
 -- (observation, event): the verdict the consuming agent gave the served hit
 -- at the end of the turn and its reason line. Filled at ingest, idempotent

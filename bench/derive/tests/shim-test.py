@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 """Tests for the specialist prompt-adapter shim (bench/derive/shim.py).
@@ -24,7 +24,7 @@ test file — the fixture is committed, the generator is not, and nothing under
 services/ may change for the shim's sake.
 
 Run standalone or via tests/derive-bench-test.sh:
-  python3 bench/derive/tests/shim-test.py
+  python3 -I bench/derive/tests/shim-test.py
 """
 
 import json
@@ -35,7 +35,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+TESTS_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.dirname(TESTS_DIR))
 
 import shim  # noqa: E402

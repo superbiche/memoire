@@ -22,9 +22,9 @@ import (
 // memoryRule (Hindsight owns what was decided or learned; Memoire is a
 // dated raw capture log) and retired memorySearchShapes, which steered
 // searches at derived memory Hindsight now owns. The tool declaration
-// remains the carrier agents always read (docs/rework/retrieval-consumer/
-// README.md, unit 4 arms tooldesc/tooldesc2: the rule alone moved citations
-// from 0/3 to 2/3), so the citation discipline is carried into the new text.
+// remains the carrier agents always read (measured on replayed sessions: the
+// rule alone moved citations from 0/3 to 2/3), so the citation discipline is
+// carried into the new text.
 const memoryRule = " Memoire is a dated capture log: its hits are raw records of what happened in past sessions — prompts, tool calls, tool output, ids — and a hit is dated evidence, not current truth. For what was decided or learned, use Hindsight; a Memoire hit corroborates and dates. Cite a hit's observation id in brackets, e.g. [123456], whenever you rely on it; verify it against the files when one carries it, and when none is found, say the hit is the only carrier found."
 
 const memoryFetchBodies = " Fetch the full body of every hit you rely on with memoire_get_observations."

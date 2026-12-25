@@ -27,6 +27,8 @@ STUB
 chmod +x "$WORK/queue"
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
+# shellcheck source=test-clock.sh
+source "$ROOT/scripts/tests/test-clock.sh"
 
 # fire <session> <prompt> [transcript_path] -> prints the id the hook produced
 fire() {
@@ -114,29 +116,30 @@ if [[ "$(id -u)" != 0 ]]; then
   [[ "$id_bad" == "$LEGACY" ]] || fail "unreadable transcript: want historical id, got $id_bad"
   grep -q "transcript unreadable" "$LOG" || fail "unreadable transcript was not logged"
 fi
-# a FIFO with no writer blocks grep on open: the scan must be cut off (2 s) well inside the hook's 5 s
+# a FIFO with no writer blocks grep on open, for ever: a hook that ends has cut its scan. The bound it
+# gives timeout(1) must be 2 s, well inside the hook's 5 s (300 s: only a scan without a bound gets there).
 mkfifo "$WORK/hang.fifo"; : > "$LOG"
-s=$(date +%s%N)
+timeout_install "$WORK/bound" "no call: every bound here is a real one"
 export WORK HOOK REC
-id_hang="$(timeout 4.5 bash -c "$(declare -f fire fail); fire sess-legacy yes '$WORK/hang.fifo'")" || fail "hook hung or failed on a blocking transcript (scan not bounded)"
-e=$(date +%s%N)
+id_hang="$(PATH="$WORK/bound:$PATH" "$(type -P timeout)" 300 bash -c "$(declare -f fire fail); fire sess-legacy yes '$WORK/hang.fifo'")" || fail "hook hung or failed on a blocking transcript (scan not bounded)"
 [[ "$id_hang" == "$LEGACY" ]] || fail "hung scan: want historical id, got $id_hang"
 grep -q "scan failed" "$LOG" || fail "hung scan was not logged"
-(( (e - s) / 1000000 < 4000 )) || fail "scan bound too loose: $(( (e - s) / 1000000 )) ms"
+[[ "$(cut -d' ' -f1,2 "$WORK/bound/timeout.args")" == "2 grep" ]] || fail "the scan must run once, under a bound of 2 s: $(cat "$WORK/bound/timeout.args")"
 # the pattern (prompt text) never lands in a file
 [[ -z "$(find "$WORK/home" "${TMPDIR:-/tmp}" -maxdepth 1 -name '*.pat' -newer "$REC" 2>/dev/null)" ]] || fail "a pattern file was left behind"
 
-# 7. cost: a large transcript must not be read in the hook's critical path for long.
+# 7. cost: a large transcript must not be read in the hook's critical path for long. The scan is judged by
+#    its CPU time and never cut here: on a loaded host the wall clock also counts the other work.
+timeout_install "$WORK/bound" " grep "
 BIG="$WORK/big.jsonl"
 yes '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"filler filler filler filler filler filler filler filler filler filler filler filler"}]}}' | head -c 30000000 > "$BIG"
+PATH="$WORK/bound:$PATH"
 big0="$(fire sess-big yes "$BIG")"
 append_prompt "$BIG" yes
-s=$(date +%s%N); big1="$(fire sess-big yes "$BIG")"; e=$(date +%s%N)
-ms=$(( (e - s) / 1000000 ))
-echo "large transcript ($(stat -c %s "$BIG") bytes) hook wall time: ${ms} ms"
-[[ "$big0" != "$big1" ]] || fail "30 MB transcript: position 0 and position 1 got the same id (scan missed or timed out)"
-# the scan itself is cut off at 2 s (falling back to the legacy id, caught above); this limit only
-# catches a scan that is slow but under the cut, and is sized for a loaded CI runner (measured ~80 ms)
-(( ms < 2500 )) || fail "hook too slow on a large transcript: ${ms} ms"
+ms="$(cpu_ms fire sess-big yes "$BIG")"; big1="$(tail -n 1 "$REC")"
+echo "large transcript ($(stat -c %s "$BIG") bytes) hook CPU time: ${ms} ms"
+[[ "$big0" != "$big1" ]] || fail "30 MB transcript: position 0 and position 1 got the same id (scan missed)"
+# the hook cuts its scan at 2 s: the whole hook must need less than that (measured ~80 ms)
+(( ms < 2000 )) || fail "hook too slow on a large transcript: ${ms} ms of CPU"
 
 echo "claude-prompt-identity-test: OK"

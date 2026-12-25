@@ -4,8 +4,7 @@
 set -uo pipefail
 
 # memoire-attribute-claude.sh — Claude Code `Stop` hook: attribution at Stop
-# (rework candidate docs/rework/retrieval-consumer/attribution-at-stop.md,
-# impact view attribution-increment-impact.md). Thin entry: kill switches and
+# (docs/RUNBOOK.md, "Attribution at Stop"). Thin entry: kill switches and
 # the cheap skips run here; the transcript scan, the forked question and the
 # queue write live in scripts/memoire-attribute-claude.py.
 #
@@ -160,7 +159,7 @@ if [[ -n "${MEMOIRE_ATTRIB_MODE:-}" ]]; then
   log "MEMOIRE_ATTRIB_MODE=${MEMOIRE_ATTRIB_MODE} has no effect: every attribution runs in the background (only off is read)"
 fi
 log "unit $UNIT starting cap=${CAP}s session=$session_id"
-bounded "$LAUNCH_DEADLINE" "${run[@]}" -- "$PY_BIN" "$WORKER" "$payload_file" >> "$LOG_FILE" 2>&1 </dev/null
+bounded "$LAUNCH_DEADLINE" "${run[@]}" -- "$PY_BIN" -I "$WORKER" "$payload_file" >> "$LOG_FILE" 2>&1 </dev/null
 rc=$?
 if [[ "$rc" == 124 || "$rc" == 137 ]]; then
   # The payload stays: a unit that did start owns it. Otherwise a later run sweeps it.

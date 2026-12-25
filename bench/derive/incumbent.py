@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
 """Incumbent baseline collector for the derive bench (docs/DERIVE-BENCH-DESIGN.md §3).
@@ -42,7 +42,7 @@ import datetime
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import benchlib  # noqa: E402
 

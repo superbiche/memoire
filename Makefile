@@ -104,7 +104,8 @@ test-ops: coverage-print
 	bash scripts/tests/kill-switch-test.sh
 	bash scripts/tests/resolver-consumer-enumeration-test.sh
 	bash scripts/tests/require-ran.sh bash scripts/tests/subagent-context-test.sh
-	python3 scripts/tests/codex-parent-test.py
+	python3 -I scripts/tests/codex-parent-test.py
+	bash scripts/tests/require-ran.sh python3 -I scripts/tests/cwd-import-isolation-test.py
 	bash scripts/tests/require-ran.sh bash scripts/tests/subagent-context-perf-test.sh
 	bash scripts/tests/require-ran.sh bash scripts/tests/capture-trigger-test.sh
 	bash scripts/tests/sweep-split-test.sh
@@ -166,16 +167,16 @@ acpx-capture-test:
 # project's own gate on its branchements: red while any route is a gap, or while
 # the published file is absent or stale. It writes nothing.
 coverage:
-	python3 scripts/memoire-coverage.py --print --publish
+	python3 -I scripts/memoire-coverage.py --print --publish
 
 # A host without the fleet inventory skips the table.
 coverage-print:
 	@inv="$${MEMOIRE_HARNESS_INVENTORY:-$$HOME/.agents/harnesses.json}"; \
-	if [ -f "$$inv" ]; then python3 scripts/memoire-coverage.py --print; \
+	if [ -f "$$inv" ]; then python3 -I scripts/memoire-coverage.py --print; \
 	else echo "coverage: no harness inventory at $$inv; table skipped (not a fleet host)"; fi
 
 coverage-check:
-	python3 scripts/memoire-coverage.py --strict
+	python3 -I scripts/memoire-coverage.py --strict
 	liaison harnesses coverage --owner memoire --strict
 
 redaction-smoke: build

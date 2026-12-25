@@ -119,4 +119,59 @@ echo "more" >> "$R/README.md"; git -C "$R" commit -qam "clean change"
   command git -C "$R" push -q origin HEAD:main 2>"$WORK/push.err"
 ) && fail "a failing git rev-list inside the hook must refuse the push"
 
+# 12. A push to a bare URL is judged on the commits its destination lacks, not on
+# the whole history (Fibery #4054). The published history holds a commit that the
+# gate of today refuses, as Memoire's own does.
+R="$WORK/r12"; mk_repo "$R"
+echo "old address 192.168"".4.4" > "$R/old.md"; git -C "$R" add old.md; git -C "$R" commit -qm "before the gate"
+git -C "$R" rm -q old.md; git -C "$R" commit -qm "cleaned"
+git -C "$R" push -q --no-verify origin HEAD:main 2>/dev/null
+echo "more" >> "$R/README.md"; git -C "$R" commit -qam "clean change"
+git -C "$R" push -q "$R.remote.git" HEAD:refs/heads/topic 2>"$WORK/push.err" \
+  || { cat "$WORK/push.err" >&2; fail "a clean commit must push to the bare URL of a known remote"; }
+echo "server at 192.168"".5.5" > "$R/new.md"; git -C "$R" add new.md; git -C "$R" commit -qm "leak"
+git -C "$R" push -q "$R.remote.git" HEAD:refs/heads/topic 2>"$WORK/push.err" && fail "a leak pushed to a bare URL must be refused"
+grep -q "REFUSED — commit $(git -C "$R" rev-parse HEAD) " "$WORK/push.err" || fail "the refusal must name the new commit"
+[[ "$(grep -c 'REFUSED' "$WORK/push.err")" == 1 ]] || fail "only the new commit is judged: $(cat "$WORK/push.err")"
+git -C "$R" reset -q --hard HEAD~
+
+# What the hook answers for a new branch at a URL, without a network.
+gate() { # <repo> <url> [<commit the destination announces>]
+  (cd "$1" && printf 'refs/heads/main %s refs/heads/topic %s\n' "$(git rev-parse HEAD)" "${3:-0000000000000000000000000000000000000000}" \
+    | .githooks/pre-push "$2" "$2" >/dev/null 2>"$WORK/push.err")
+}
+
+# 13. The HTTPS address of the GitHub repository that a remote names over SSH is
+# that repository, and another repository is not.
+git -C "$R" remote set-url origin git@github.com:Example/app.git
+for u in https://github.com/example/app.git https://github.com/example/app ssh://git@github.com/example/app.git; do
+  gate "$R" "$u" || { cat "$WORK/push.err" >&2; fail "$u is the repository of origin"; }
+done
+for u in https://github.com/example/app-two.git https://github.com.example.invalid/example/app.git https://example.invalid/example/app.git; do
+  gate "$R" "$u" && fail "$u is not the repository of origin: its whole history is outgoing"
+  grep -q 'scanning the whole history' "$WORK/push.err" || fail "the hook must say that it scans the whole history"
+done
+
+# 14. A remote that also pushes elsewhere proves nothing: its tracking refs can
+# hold commits that only the other place has.
+git -C "$R" remote set-url --push origin "$R.remote.git"
+gate "$R" https://github.com/example/app.git && fail "a remote with another push URL must not vouch for commits"
+
+# 15. What the destination itself announces needs no remote.
+published="$(git -C "$R.remote.git" rev-parse main)"
+gate "$R" https://example.invalid/example/app.git "$published" || { cat "$WORK/push.err" >&2; fail "the commits below the announced one are not outgoing"; }
+
+# 16. A commit older than the exemptions list is judged, not refused because
+# today's list names files that it does not have.
+R="$WORK/r16"; mk_repo "$R"; lan="192.168"
+git -C "$R" rm -q scripts/leak/leak-exemptions.txt
+echo "see $lan.0.1 docs" > "$R/c.md"; git -C "$R" add c.md; git -C "$R" commit -q --amend -m "before the list"
+echo "later $lan.0.2 docs" > "$R/d.md"
+printf 'line\t%s\t%s\n' c.md "see $lan.0.1 docs" d.md "later $lan.0.2 docs" > "$R/scripts/leak/leak-exemptions.txt"
+git -C "$R" add -A; git -C "$R" commit -qm "the list"
+gate "$R" https://example.invalid/example/app.git || { cat "$WORK/push.err" >&2; fail "a commit older than the list must be judged with the entries that fit it"; }
+git -C "$R" checkout -q HEAD~ -- . ; echo "and $lan.6.6" >> "$R/c.md"
+git -C "$R" rm -q --cached scripts/leak/leak-exemptions.txt; git -C "$R" commit -qam "no list, and a leak"
+gate "$R" https://example.invalid/example/app.git && fail "a leak in a commit without a list must be refused"
+
 echo "prepush-leak-test: OK"

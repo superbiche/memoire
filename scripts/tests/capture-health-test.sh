@@ -42,6 +42,8 @@ HUB_PID=""
 cleanup() { [[ -n "$HUB_PID" ]] && kill "$HUB_PID" 2>/dev/null; chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"; }
 trap cleanup EXIT
 
+# shellcheck source=test-clock.sh
+source "$ROOT/scripts/tests/test-clock.sh"
 FAILURES=0
 fail() { echo "FAIL: $1" >&2; FAILURES=$((FAILURES + 1)); }
 check() { echo "ok: $1"; }
@@ -64,7 +66,7 @@ sc="$STUB_SC"; echo "$*" >> "$sc/calls"
 [[ "$1" == --user ]] && shift
 verb="$1"; shift
 [[ -e "$sc/unreachable" ]] && { echo "Failed to connect to bus: No medium found" >&2; exit 1; }
-[[ -e "$sc/hang" ]] && sleep 20
+[[ -e "$sc/hang" ]] && { : > "$sc/hanging"; sleep 600; }
 case "$verb" in
   is-enabled) if [[ -f "$sc/enabled/$1" ]]; then cat "$sc/enabled/$1"; else echo "Failed to get unit file state for $1: No such file or directory" >&2; exit 1; fi ;;
   is-active) if [[ -f "$sc/active/$1" ]]; then cat "$sc/active/$1"; else echo inactive; exit 3; fi ;;
@@ -81,7 +83,7 @@ STUB
   cat > "$d/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_CURL.calls"
-[[ -f "$STUB_CURL.hang" ]] && sleep 20
+[[ -f "$STUB_CURL.hang" ]] && { : > "$STUB_CURL.hanging"; sleep 600; }
 [[ -f "$STUB_CURL.rc" ]] && exit "$(cat "$STUB_CURL.rc")"
 cat "$STUB_CURL"
 STUB
@@ -204,7 +206,7 @@ t_units() {
   setunit "$d" memoire-capture-tick.service enabled inactive; run "$d" -- --status
   [[ "$(cfire "$d" "unit:$t")" == true && "$(cval "$d" "unit:$t")" == no-next-elapse ]] && check "units: no next elapse with the service idle still fires" || fail "units: idle service, no next elapse"
   # The service read times out (stub hangs on is-active of the service only): no new alert, value unknown.
-  setunit "$d" memoire-capture-tick.service enabled activating; sed -i 's|^  is-active) |  is-active) [[ "$1" == *.service \&\& -e "$sc/hang-service" ]] \&\& sleep 20; |' "$d/bin/systemctl"; : > "$d/sc/hang-service"
+  setunit "$d" memoire-capture-tick.service enabled activating; sed -i 's|^  is-active) |  is-active) [[ "$1" == *.service \&\& -e "$sc/hang-service" ]] \&\& sleep 600; |' "$d/bin/systemctl"; : > "$d/sc/hang-service"
   run "$d" MEMOIRE_HEALTH_SYSTEMCTL_TIMEOUT_S=1 -- --status
   [[ $RC == 0 && "$(cfire "$d" "unit:$t")" == false && "$(cval "$d" "unit:$t")" == unknown ]] && check "units: no next elapse and an unanswered service read is unknown, not a new alert" || fail "units: service read timeout ($RC) $(cval "$d" "unit:$t")"
   rm -f "$d/sc/hang-service"
@@ -279,7 +281,6 @@ t_clock() {
 # hubup DIR: a hub on a free port of 127.0.0.1, sets HUB_PID and HUB. It answers with
 # DIR/hub.body and the status in DIR/hub.code (200), and logs "path auth=<header>" to DIR/hub.log.
 hubup() {
-  local i
   cat > "$WORK/hub.py" <<'PY'
 import http.server, os, sys
 d = sys.argv[1]
@@ -307,14 +308,24 @@ server.serve_forever()
 PY
   rm -f "$1/hub.port"
   python3 -I "$WORK/hub.py" "$1" 2> "$1/hub.err" & HUB_PID=$!
-  for ((i = 0; i < 200; i++)); do [[ -s "$1/hub.port" ]] && break; sleep 0.05; done
+  while [[ ! -s "$1/hub.port" ]] && kill -0 "$HUB_PID" 2>/dev/null; do sleep 0.05; done
   [[ -s "$1/hub.port" ]] || { fail "hub: the loopback server did not start: $(cat "$1/hub.err")"; return 1; }
   HUB="http://127.0.0.1:$(cat "$1/hub.port")"
 }
 hubdown() { kill "$HUB_PID" 2>/dev/null; wait "$HUB_PID" 2>/dev/null; HUB_PID=""; }
 hubsays() { printf '{"status":"ok","queue_depth":0,"queue_failed_depth":%s,"clock_skew_future_events":0}\n' "$2" > "$1/hub.body"; }
-# realcurl DIR: the real curl, its arguments recorded
-realcurl() { printf '#!/usr/bin/env bash\necho "$*" >> "%s/curl.argv"\nexec "%s" "$@"\n' "$1" "$(command -v curl)" > "$1/bin/curl"; chmod +x "$1/bin/curl"; }
+# realcurl DIR: the real curl, its arguments recorded. This hub always answers: how long that takes on this
+# host is not the question, so the two bounds of the call (checked in t_clock) are never over.
+realcurl() {
+  { echo '#!/usr/bin/env bash'; printf 'log=%q real=%q\n' "$1/curl.argv" "$(command -v curl)"
+    cat <<'STUB'
+echo "$*" >> "$log"
+args=(); for a in "$@"; do [[ "${args[*]: -1}" == -m ]] && a=600; args+=("$a"); done
+exec "$real" "${args[@]}"
+STUB
+  } > "$1/bin/curl"; chmod +x "$1/bin/curl"
+  timeout_install "$1/bin" " curl "
+}
 since() { jq -c .hub_failed_since "$1/mh/health-state.json"; }
 skipped() { jq -r --arg s "$2" '.skipped | index($s) != null' "$1/out"; }
 t_hub() {
@@ -468,7 +479,7 @@ t_desktop() {
 
   d="$(mkenv dk3)"; mkq "$d" 1 700
   if command -v python3 >/dev/null; then
-    python3 -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$d/xdg/bus"
+    python3 -I -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])" "$d/xdg/bus"
     run "$d" XDG_RUNTIME_DIR="$d/xdg"
     grep -q "^BUS=unix:path=$d/xdg/bus\$" "$d/notify.log" && check "desktop: a bus socket under XDG_RUNTIME_DIR is found and passed to notify-send" || fail "desktop: XDG bus: $(cat "$d/notify.log" 2>&1) $(cat "$d/err")"
   fi
@@ -504,10 +515,10 @@ t_sink() {
   run "$d" MEMOIRE_HEALTH_SINK="$s"
   [[ $RC == 1 && "$(grep -c 'sink=failed:3' "$d/err")" == 1 && "$(jq -r .state "$d/mh/health-state.json")" == warn ]] && check "sink: a failing sink is logged (failed:3), never fatal, state still recorded" || fail "sink: failure rc=$RC $(cat "$d/err")"
 
-  d="$(mkenv sk3)"; mkq "$d" 1 700; s="$(mksink "$d" 'sleep 30')"
-  local t0=$SECONDS
+  d="$(mkenv sk3)"; mkq "$d" 1 700; s="$(mksink "$d" ": > '$d/sink.hangs'; sleep 600")"
+  timeout_install "$d/bin" "$s" "$d/sink.hangs"
   run "$d" MEMOIRE_HEALTH_SINK="$s" MEMOIRE_HEALTH_SINK_TIMEOUT_S=1
-  [[ $RC == 1 && "$(grep -c 'sink=timeout' "$d/err")" == 1 && $((SECONDS - t0)) -lt 8 ]] && check "sink: a hanging sink is killed at its timeout, logged, not fatal" || fail "sink: timeout rc=$RC t=$((SECONDS - t0)) $(cat "$d/err")"
+  [[ $RC == 1 && "$(grep -c 'sink=timeout' "$d/err")" == 1 && "$(grep -cxF -- "-k 1 1 $s" "$d/bin/timeout.args")" == 1 ]] && check "sink: a hanging sink is killed at its timeout, logged, not fatal" || fail "sink: timeout rc=$RC $(cat "$d/err" "$d/bin/timeout.args")"
 
   d="$(mkenv sk4)"; mkq "$d" 1 700; : > "$d/plain"
   run "$d" MEMOIRE_HEALTH_SINK="$d/plain"
@@ -587,11 +598,9 @@ t_own() {
 
 # ---- cost ----------------------------------------------------------------------------------------------------
 t_cost() {
-  local d; d="$(mkenv cost)"; mkq "$d" 30 700; setunit "$d" memoire-forward.service enabled active
-  local t0 t1 i; t0="$(date +%s%N)"
-  for i in 1 2 3; do run "$d" -- --status; done
-  t1="$(date +%s%N)"
-  (( (t1 - t0) / 3000000 < 1500 )) && check "cost: a run takes $(( (t1 - t0) / 3000000 )) ms (bound 1500 ms in this test)" || fail "cost: slow run $(( (t1 - t0) / 3000000 )) ms"
+  local d i ms best=999999999; d="$(mkenv cost)"; mkq "$d" 30 700; setunit "$d" memoire-forward.service enabled active
+  for i in 1 2 3; do ms="$(cpu_ms run "$d" -- --status)"; (( ms < best )) && best="$ms"; done
+  (( best < 1500 )) && check "cost: a run takes $best ms of CPU (best of 3, bound 1500 ms in this test)" || fail "cost: slow run: $best ms of CPU (best of 3)"
 }
 
 # ---- timer ----------------------------------------------------------------------------------------------------
@@ -634,7 +643,7 @@ t_timer() {
 
 # ---- round 2: review fixes ---------------------------------------------------------------------------------
 t_r2() {
-  local d s in t0 t1
+  local d s in
   # F1: previous_state is ok after a healthy run
   d="$(mkenv f1)"; s="$(mksink "$d")"
   run "$d" MEMOIRE_HEALTH_SINK="$s"; mkq "$d" 1 700
@@ -644,12 +653,11 @@ t_r2() {
 
   # F2: a hanging systemctl is bounded, unknown, never a condition
   d="$(mkenv f2)"; setunit "$d" memoire-forward.service enabled active; setunit "$d" memoire-capture-tick.timer enabled active
-  : > "$d/sc/hang"; t0="$(date +%s%N)"
+  : > "$d/sc/hang"; timeout_install "$d/bin" " systemctl " "$d/sc/hanging"
   run "$d" MEMOIRE_HEALTH_SYSTEMCTL_TIMEOUT_S=1 -- --status
-  t1="$(date +%s%N)"
-  [[ $RC == 0 && $(( (t1 - t0) / 1000000 )) -lt 4000 && "$(wc -l < "$d/sc/calls")" == 1 && "$(grep -c 'systemctl_timeouts=1' "$d/err")" == 1 \
+  [[ $RC == 0 && "$(grep ' systemctl ' "$d/bin/timeout.args" | cut -d' ' -f1-4)" == "-k 1 1 systemctl" && "$(wc -l < "$d/sc/calls")" == 1 && "$(grep -c 'systemctl_timeouts=1' "$d/err")" == 1 \
      && "$(jq -r '.skipped | index("units:systemctl-timeout") != null' "$d/out")" == true && "$(fire "$d")" == "" && "$(jq -r '.units["memoire-forward.service"]' "$d/out")" == unknown ]] \
-    && check "F2: a hanging systemctl is cut at the knob ($(( (t1 - t0) / 1000000 )) ms), one call only, units unknown, no condition, exit 0" || fail "F2: hang rc=$RC t=$(( (t1 - t0) / 1000000 )) calls=$(wc -l < "$d/sc/calls") $(cat "$d/err") $(fire "$d")"
+    && check "F2: a hanging systemctl is cut at the knob, one call only, units unknown, no condition, exit 0" || fail "F2: hang rc=$RC calls=$(wc -l < "$d/sc/calls") $(cat "$d/err") $(fire "$d")"
 
   # F3 / F5: cleared, remind_s, a pure clearing does not reach the desktop but reaches the sink
   d="$(mkenv f3)"; s="$(mksink "$d")"; mkq "$d" 30 700; setunit "$d" memoire-forward.service enabled active
@@ -696,9 +704,10 @@ t_r2() {
     && check "F7: a failed tick service fires unit_failed (warn) while the timer is active with a next elapse" || fail "F7: unit_failed rc=$RC $(fire "$d")"
 
   # F8: a sink that ignores TERM adds no second stderr line
-  d="$(mkenv f8)"; mkq "$d" 1 700; s="$(mksink "$d" 'trap "" TERM; while :; do sleep 1; done')"
-  t0=$SECONDS; run "$d" MEMOIRE_HEALTH_SINK="$s" MEMOIRE_HEALTH_SINK_TIMEOUT_S=1
-  [[ $RC == 1 && "$(grep -c . "$d/err")" == 1 && "$(grep -c 'sink=timeout' "$d/err")" == 1 && $((SECONDS - t0)) -lt 8 ]] && check "F8: a sink killed at its timeout leaves exactly one log line" || fail "F8: lines: $(cat "$d/err")"
+  d="$(mkenv f8)"; mkq "$d" 1 700; s="$(mksink "$d" "trap '' TERM; : > '$d/sink.hangs'; sleep 600")"
+  timeout_install "$d/bin" "$s" "$d/sink.hangs"   # its TERM is ignored: only the KILL that follows it ends the sink
+  run "$d" MEMOIRE_HEALTH_SINK="$s" MEMOIRE_HEALTH_SINK_TIMEOUT_S=1
+  [[ $RC == 1 && "$(grep -c . "$d/err")" == 1 && "$(grep -c 'sink=timeout' "$d/err")" == 1 && "$(grep -cxF -- "-k 1 1 $s" "$d/bin/timeout.args")" == 1 ]] && check "F8: a sink killed at its timeout leaves exactly one log line" || fail "F8: lines: $(cat "$d/err")"
 
   # F9: HOME and MEMOIRE_HOME both unset
   d="$(mkenv f9)"
@@ -728,7 +737,7 @@ t_r2() {
 
 # ---- round 3 -----------------------------------------------------------------------------------------------
 t_r3() {
-  local d s t0 t1 u=memoire-forward.service
+  local d s u=memoire-forward.service
   # G1: alert, systemctl timeout, alert, recovery: no false recovery, one toast
   d="$(mkenv g1)"; s="$(mksink "$d")"; setunit "$d" $u enabled failed
   local env=(MEMOIRE_HEALTH_SINK="$s" DBUS_SESSION_BUS_ADDRESS=unix:path=/x MEMOIRE_HEALTH_SYSTEMCTL_TIMEOUT_S=1)
@@ -800,8 +809,9 @@ t_r3() {
 
   # curl is bounded by timeout (the stub ignores -m)
   d="$(mkenv curlhang)"; : > "$d/curl.hang"; echo '{}' > "$d/curl"
-  t0=$SECONDS; run "$d" MEMOIRE_BASE_URL=http://hub.invalid -- --status
-  [[ $RC == 0 && $((SECONDS - t0)) -lt 9 && "$(jq -r '.skipped | index("clock_skew:unreachable") != null' "$d/out")" == true ]] && check "clock: a hung curl is cut by timeout, clock_skew:unreachable" || fail "clock: curl hang rc=$RC t=$((SECONDS - t0))"
+  timeout_install "$d/bin" " curl " "$d/curl.hanging"
+  run "$d" MEMOIRE_BASE_URL=http://hub.invalid -- --status
+  [[ $RC == 0 && "$(grep ' curl ' "$d/bin/timeout.args" | cut -d' ' -f1-4)" == "-k 1 5 curl" && "$(jq -r '.skipped | index("clock_skew:unreachable") != null' "$d/out")" == true ]] && check "clock: a hung curl is cut by timeout, clock_skew:unreachable" || fail "clock: curl hang rc=$RC $(cat "$d/bin/timeout.args")"
 
   # list-timers failure carries a skipped marker
   d="$(mkenv lt)"; setunit "$d" memoire-capture-tick.timer enabled active

@@ -116,7 +116,7 @@ JSON
 MOCK_PORT=""
 for _ in 1 2 3 4 5; do
   cand=$(( (RANDOM % 20000) + 20000 ))
-  ( cd "$TMP/docroot" && exec python3 -m http.server "$cand" --bind 127.0.0.1 ) >/dev/null 2>&1 &
+  ( cd "$TMP/docroot" && exec python3 -I -m http.server "$cand" --bind 127.0.0.1 ) >/dev/null 2>&1 &
   MOCK_PID=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if curl -sf -m 1 "http://127.0.0.1:$cand/v1/timeline" >/dev/null 2>&1; then
@@ -208,7 +208,7 @@ fi
 # header. This mock honors ?limit= with the server's exact fallback
 # semantics and holds 60 hits: with the 499 clamp the injector must
 # render all 60 under a normal header.
-python3 - "$TMP/lim-port" >/dev/null 2>&1 <<'PY' &
+python3 -I - "$TMP/lim-port" >/dev/null 2>&1 <<'PY' &
 import http.server, json, sys, urllib.parse
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -274,7 +274,7 @@ grep -q 'pull mode' <<<"$out" || fail "pull block must survive notes-off, got: $
 # finding); with it the script must finish under `timeout 5` and still
 # carry the rule.
 command -v timeout >/dev/null || { echo "inject-pull-mode-test: OK (blackhole case SKIPPED: timeout not available)"; exit 0; }
-python3 - "$TMP/bh-port" >/dev/null 2>&1 <<'PY' &
+python3 -I - "$TMP/bh-port" >/dev/null 2>&1 <<'PY' &
 import socket, sys, time
 s = socket.socket()
 s.bind(("127.0.0.1", 0))

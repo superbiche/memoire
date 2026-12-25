@@ -9,6 +9,10 @@
 #   vt <cmd>      runs a hook on a clock of the test's own: what it waits for is exact
 #   cpu_ms <cmd>  the CPU time of a command and of the processes it waited for, in ms
 #
+# and the bound that a hook gives another program: `timeout_install` puts a stand-in for
+# timeout(1) in a directory for the front of PATH. It logs its arguments, and its time
+# runs out on an event instead of after a number of seconds of this host.
+#
 # The clock is a number (ms) in $VT/now. The hooks read the time with sa_now_ms
 # (here `date +%s%N`, once EPOCHREALTIME is unset) and wait with `sleep`; under
 # vt both are replaced. A sleep moves the clock by what was asked and returns at
@@ -20,6 +24,7 @@
 #   VT_ONCE, VT_AT   a file appended to $VT_FILE once, when the clock has moved VT_AT ms
 #   VT_JOIN          the sleep lasts until the sleeper's other child processes have ended
 #   VT_JQ_MS         with $VT_JQ first in PATH: what one jq call costs on the clock
+#   VT_EPOCH         `date +%s` reads the clock too (a script that counts in seconds)
 #
 # clock_install <dir> writes the stand-ins once; clock_new <dir> starts a clock
 # (VT) at VT_T0 and clears the settings above.
@@ -39,6 +44,7 @@ STUB
   cat > "$VT_BIN/date" <<'STUB'
 #!/usr/bin/env bash
 [[ "$*" == "+%s%N" ]] && { echo "$(< "$VT/now")000000"; exit 0; }
+[[ -n "${VT_EPOCH:-}" && "$*" == "+%s" ]] && { echo "$(( $(< "$VT/now") / 1000 ))"; exit 0; }
 exec "$REAL_DATE" "$@"
 STUB
   cat > "$VT_BIN/sleep" <<'STUB'
@@ -67,7 +73,7 @@ STUB
 }
 clock_new() {
   export VT="$1"; mkdir -p "$VT"; echo "$VT_T0" > "$VT/now"; : > "$VT/naps"
-  unset VT_FILE VT_EACH VT_ONCE VT_AT VT_JOIN VT_JQ_MS
+  unset VT_FILE VT_EACH VT_ONCE VT_AT VT_JOIN VT_JQ_MS VT_EPOCH
 }
 vt() { env BASH_ENV="$VT_BIN/env.sh" PATH="$VT_BIN:$PATH" "$@"; }
 waited() { awk -v who="$1" '$1 == who { n += $2 } END { print n + 0 }' "$VT/naps"; }   # hook|run: ms asked of sleep
@@ -77,4 +83,25 @@ cpu_ms() {
   t="$( { time "$@" >/dev/null 2>&1; } 2>&1 )"
   # the locale may write a comma; no measure at all must not pass a limit
   LC_ALL=C awk '{ gsub(",", "."); ms = ($1 + $2) * 1000; printf "%d", (ms >= 1 ? ms : 999999999) }' <<<"$t"
+}
+
+# timeout_install <dir> <match> [ready]: writes <dir>/timeout, for the front of PATH. Each call adds its
+# arguments to <dir>/timeout.args. For a call `[-k <kill>] <bound> <cmd...>` whose arguments hold <match>, the
+# bound is over as soon as the file <ready> exists (its own timer would send the same SIGALRM), never before;
+# without <ready> it is never over. Every other call goes to timeout(1) unchanged.
+timeout_install() {
+  local real; real="$(type -P timeout)" || return 1
+  [[ "$real" != "$1/timeout" ]] || real="$(PATH="${PATH//"$1:"/}" type -P timeout)"
+  mkdir -p "$1"; : > "$1/timeout.args"
+  { echo '#!/usr/bin/env bash'
+    printf 'real=%q match=%q ready=%q log=%q\n' "$real" "$2" "${3:-}" "$1/timeout.args"
+    cat <<'STUB'
+printf '%s\n' "$*" >> "$log"
+[[ "$*" == *"$match"* ]] || exec "$real" "$@"
+if [[ "$1" == -k ]]; then set -- "$1" "$2" 600 "${@:4}"; else set -- 600 "${@:2}"; fi
+[[ -z "$ready" ]] || ( while [[ ! -e "$ready" ]]; do kill -0 $$ 2>/dev/null || exit; sleep 0.02; done; kill -ALRM $$ ) </dev/null >/dev/null 2>&1 &
+exec "$real" "$@"
+STUB
+  } > "$1/timeout"
+  chmod +x "$1/timeout"
 }

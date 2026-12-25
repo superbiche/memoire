@@ -81,7 +81,7 @@ awk '/^var canonicalInputEventTypes/,/^}/' \
   "$ROOT/services/api/internal/modelderive/builder.go" \
   | grep -oE '"[A-Za-z_]+":' | tr -d '":' | LC_ALL=C sort > "$WORK/go-types.txt"
 [[ -s "$WORK/go-types.txt" ]] || fail "could not read canonicalInputEventTypes from builder.go"
-python3 - "$BENCH" > "$WORK/bench-types.txt" <<'PY'
+python3 -I - "$BENCH" > "$WORK/bench-types.txt" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 import benchlib
@@ -101,7 +101,7 @@ diff -u "$WORK/go-types.txt" "$WORK/bench-types.txt" >/dev/null \
 # (`modelderive.ProviderBYOK`), so the extractor resolves constant references
 # to their literals and REFUSES rather than skipping one it cannot resolve: an
 # assertion that silently under-counts is worse than no assertion at all.
-python3 - "$ROOT" "$BENCH" <<'PY' || fail "bench model providers drifted from isModelProvider"
+python3 -I - "$ROOT" "$BENCH" <<'PY' || fail "bench model providers drifted from isModelProvider"
 import glob, re, sys
 
 root, bench = sys.argv[1], sys.argv[2]
@@ -157,7 +157,7 @@ PY
 # observations came through the SWEEP's constants. A ceiling or depth cap that
 # drifted from the script would silently bench a different windowing than
 # production runs — the comparison's whole premise.
-python3 - "$ROOT" "$BENCH" <<'PY' || fail "window-split constants drifted from the sweep script"
+python3 -I - "$ROOT" "$BENCH" <<'PY' || fail "window-split constants drifted from the sweep script"
 import re, sys
 
 root, bench = sys.argv[1], sys.argv[2]
@@ -201,7 +201,7 @@ PY
 # The bench resolves its ceiling from an endpoint profile; memoire resolves the
 # same ceiling from the same registry entry. Shared golden vectors, asserted on
 # both sides (the Go half is TestDeriveProfileGoldenVectors in internal/config).
-python3 "$BENCH/tests/profile-test.py" \
+python3 -I "$BENCH/tests/profile-test.py" \
   || fail "the bench's derive-profile formula diverged from the golden vectors"
 
 # --- 1e. sealed-kind parity for the specialist shim -------------------------
@@ -210,7 +210,7 @@ python3 "$BENCH/tests/profile-test.py" \
 # ontology but missing from the shim would be silently unextractable for every
 # specialist candidate — the bench would measure the shim's blind spot and
 # report it as the model's omission.
-python3 - "$ROOT" "$BENCH" <<'PY' || fail "shim sealed kinds drifted from SealedKinds()"
+python3 -I - "$ROOT" "$BENCH" <<'PY' || fail "shim sealed kinds drifted from SealedKinds()"
 import re, sys
 
 root, bench = sys.argv[1], sys.argv[2]
@@ -306,7 +306,7 @@ capture claude_assistant_turn   1750000003 "the bench pangolin concluded the sli
 # the whole-window size then leaves room for the leaves to fit, which is what
 # makes the leg assertions about splitting rather than about boilerplate.
 SPLIT_SESSION="bench-split-1"
-BULK="$(python3 -c 'print("the pangolin measured the window and wrote it down " * 60, end="")')"
+BULK="$(python3 -I -c 'print("the pangolin measured the window and wrote it down " * 60, end="")')"
 N=0
 for epoch in 1750000101 1750000102 1750000103 1750000104 \
              1750000105 1750000106 1750000107 1750000108; do
@@ -338,7 +338,7 @@ done
 
 WANT_EVENTS=22
 for _ in $(seq 1 80); do
-  COUNT="$(curl -fsS "${AUTH[@]}" "$BASE/v1/stats" | python3 -c \
+  COUNT="$(curl -fsS "${AUTH[@]}" "$BASE/v1/stats" | python3 -I -c \
     'import json,sys; print(json.load(sys.stdin)["event_count"])' 2>/dev/null || echo 0)"
   [[ "$COUNT" == "$WANT_EVENTS" ]] && break
   sleep 0.2
@@ -348,13 +348,13 @@ done
 # --- 3. the freezer, against that column's read surface ---------------------
 DATA="$WORK/data"
 MEMOIRE_BASE_URL="$BASE" MEMOIRE_TOKEN_FILE="$SRC_HOME/token" \
-  python3 "$BENCH/freeze.py" --set t1 --session "$SESSION" --data-dir "$DATA" \
+  python3 -I "$BENCH/freeze.py" --set t1 --session "$SESSION" --data-dir "$DATA" \
   > "$WORK/freeze.log" 2>&1 || { cat "$WORK/freeze.log" >&2; fail "freeze.py failed"; }
 
 FIXTURE="$DATA/t1/$SESSION.json"
 [[ -f "$FIXTURE" ]] || fail "freezer wrote no fixture at $FIXTURE"
 
-python3 - "$BENCH" "$FIXTURE" <<'PY' || fail "fixture assertions"
+python3 -I - "$BENCH" "$FIXTURE" <<'PY' || fail "fixture assertions"
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import benchlib
@@ -391,11 +391,11 @@ PY
 # each with `include_noise=true`. A state the surface stopped accepting, or a
 # param it started rejecting, fails here instead of on the user's hub.
 MEMOIRE_BASE_URL="$BASE" MEMOIRE_TOKEN_FILE="$SRC_HOME/token" \
-  python3 "$BENCH/incumbent.py" --set t1 --data-dir "$DATA" \
+  python3 -I "$BENCH/incumbent.py" --set t1 --data-dir "$DATA" \
   > "$WORK/incumbent.log" 2>&1 \
   || { cat "$WORK/incumbent.log" >&2; fail "incumbent.py failed"; }
 
-python3 - "$DATA/t1/incumbent/$SESSION.json" <<'PY' || fail "incumbent assertions"
+python3 -I - "$DATA/t1/incumbent/$SESSION.json" <<'PY' || fail "incumbent assertions"
 import json, sys
 b = json.load(open(sys.argv[1]))
 assert b["incumbent_version"] == 1 and b["side"] == "incumbent", b
@@ -423,7 +423,7 @@ PY
 # is ordered before the provenance check on purpose — soft-delete is
 # visibility deletion with no purge behind it, so a hidden row must never
 # resurface in an artifact handed to judge sessions.
-python3 - "$BENCH" <<'PY' || fail "soft-delete routing law"
+python3 -I - "$BENCH" <<'PY' || fail "soft-delete routing law"
 import sys
 sys.path.insert(0, sys.argv[1])
 import incumbent
@@ -442,7 +442,7 @@ PY
 
 # The freezer must refuse a session it cannot freeze, loudly.
 if MEMOIRE_BASE_URL="$BASE" MEMOIRE_TOKEN_FILE="$SRC_HOME/token" \
-  python3 "$BENCH/freeze.py" --set t1 --session no-such-session --data-dir "$DATA" \
+  python3 -I "$BENCH/freeze.py" --set t1 --session no-such-session --data-dir "$DATA" \
   > "$WORK/freeze-empty.log" 2>&1; then
   fail "freezer accepted a session with no canonical events"
 fi
@@ -450,7 +450,7 @@ grep -q "no canonical input events" "$WORK/freeze-empty.log" \
   || fail "freezer's empty-session refusal lost its reason"
 
 # --- 4. the run driver, against a local OpenAI-compatible stub --------------
-python3 "$BENCH/tests/openai-stub.py" --model bench-model > "$WORK/stub.out" 2>&1 &
+python3 -I "$BENCH/tests/openai-stub.py" --model bench-model > "$WORK/stub.out" 2>&1 &
 STUB_PID="$!"
 STUB_ADDR=""
 for _ in $(seq 1 50); do
@@ -478,13 +478,13 @@ JSON
 # window is skipped before any provider call — the deviation is opt-in.
 GUARDED="$WORK/out-guarded"
 DERIVE_BENCH_STUB_KEY="derive-bench-stub-placeholder-key" \
-  python3 "$BENCH/run.py" --candidate guarded --endpoint-id bench-stub \
+  python3 -I "$BENCH/run.py" --candidate guarded --endpoint-id bench-stub \
     --model bench-model --set t1 --data-dir "$DATA" \
     --endpoints "$WORK/model-endpoints.json" --out "$GUARDED" \
   > "$WORK/run-guarded.log" 2>&1 \
   || { cat "$WORK/run-guarded.log" >&2; fail "run.py (guarded) failed"; }
 
-python3 - "$GUARDED/$SESSION.json" <<'PY' || fail "guarded-run assertions"
+python3 -I - "$GUARDED/$SESSION.json" <<'PY' || fail "guarded-run assertions"
 import json, sys
 r = json.load(open(sys.argv[1]))
 assert r["min_content_guard"] is True, r["min_content_guard"]
@@ -505,7 +505,7 @@ PY
 # 4b. The abstention-probe posture: the explicit opt-out reaches the model.
 OUT="$WORK/out"
 DERIVE_BENCH_STUB_KEY="derive-bench-stub-placeholder-key" \
-  python3 "$BENCH/run.py" --candidate stub --endpoint-id bench-stub \
+  python3 -I "$BENCH/run.py" --candidate stub --endpoint-id bench-stub \
     --model bench-model --set t1 --data-dir "$DATA" --no-min-content-guard \
     --endpoints "$WORK/model-endpoints.json" --out "$OUT" \
   > "$WORK/run.log" 2>&1 || { cat "$WORK/run.log" >&2; fail "run.py failed"; }
@@ -513,7 +513,7 @@ DERIVE_BENCH_STUB_KEY="derive-bench-stub-placeholder-key" \
 RESULT="$OUT/$SESSION.json"
 [[ -f "$RESULT" ]] || fail "run driver wrote no result at $RESULT"
 
-python3 - "$RESULT" "$OUT/_summary.json" <<'PY' || fail "run-result assertions"
+python3 -I - "$RESULT" "$OUT/_summary.json" <<'PY' || fail "run-result assertions"
 import json, sys
 
 r = json.load(open(sys.argv[1]))
@@ -589,7 +589,7 @@ fi
 # the stub column. Whole-session single-shot was retired because production
 # never sends it; these legs are what production actually sends.
 MEMOIRE_BASE_URL="$BASE" MEMOIRE_TOKEN_FILE="$SRC_HOME/token" \
-  python3 "$BENCH/freeze.py" --set t-split --session "$SPLIT_SESSION" \
+  python3 -I "$BENCH/freeze.py" --set t-split --session "$SPLIT_SESSION" \
     --session "$EDGE_SESSION" --data-dir "$DATA" \
   > "$WORK/freeze-split.log" 2>&1 \
   || { cat "$WORK/freeze-split.log" >&2; fail "freeze.py (split sessions)"; }
@@ -598,12 +598,12 @@ MEMOIRE_BASE_URL="$BASE" MEMOIRE_TOKEN_FILE="$SRC_HOME/token" \
 # hardcoded: a prompt-template change would otherwise silently turn this into a
 # no-split test that still passed.
 WHOLE_BYTES="$(DERIVE_BENCH_STUB_KEY="derive-bench-stub-placeholder-key" \
-  python3 "$BENCH/run.py" --candidate probe --endpoint-id bench-stub \
+  python3 -I "$BENCH/run.py" --candidate probe --endpoint-id bench-stub \
     --model bench-model --set t-split --session "$SPLIT_SESSION" \
     --data-dir "$DATA" --no-min-content-guard --max-prompt-bytes 100000000 \
     --endpoints "$WORK/model-endpoints.json" --out "$WORK/out-probe" \
   > "$WORK/run-probe.log" 2>&1 \
-  && python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['legs'][0]['prompt_bytes'])" \
+  && python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['legs'][0]['prompt_bytes'])" \
        "$WORK/out-probe/$SPLIT_SESSION.json")" \
   || { cat "$WORK/run-probe.log" >&2; fail "could not measure the whole-window prompt"; }
 SPLIT_CEILING=$((WHOLE_BYTES / 3))
@@ -612,7 +612,7 @@ SPLIT_CEILING=$((WHOLE_BYTES / 3))
 run_split() { # run_split <label> <out> [extra args...]
   local label="$1" out="$2"; shift 2
   DERIVE_BENCH_STUB_KEY="derive-bench-stub-placeholder-key" \
-    python3 "$BENCH/run.py" --candidate "$label" --endpoint-id bench-stub \
+    python3 -I "$BENCH/run.py" --candidate "$label" --endpoint-id bench-stub \
       --model bench-model --set t-split --data-dir "$DATA" \
       --no-min-content-guard --endpoints "$WORK/model-endpoints.json" \
       --out "$out" "$@" > "$WORK/run-$label.log" 2>&1 \
@@ -624,7 +624,7 @@ run_split split-a "$WORK/out-split-a" --max-prompt-bytes "$SPLIT_CEILING"
 # epochs in a store holding exactly the fixture, so they must be reproducible.
 run_split split-b "$WORK/out-split-b" --max-prompt-bytes "$SPLIT_CEILING"
 
-python3 - "$WORK/out-split-a" "$WORK/out-split-b" "$SPLIT_SESSION" "$EDGE_SESSION" \
+python3 -I - "$WORK/out-split-a" "$WORK/out-split-b" "$SPLIT_SESSION" "$EDGE_SESSION" \
   "$SPLIT_CEILING" <<'PY' || fail "window-split assertions"
 import json, os, sys
 
@@ -704,7 +704,7 @@ run_split split-capped "$WORK/out-capped" \
   --max-prompt-bytes "$SPLIT_CEILING" --split-depth 0
 REQ_AFTER="$(grep -c '^REQUEST ' "$WORK/stub.out" || true)"
 
-python3 - "$WORK/out-capped/$SPLIT_SESSION.json" "$REQ_BEFORE" "$REQ_AFTER" \
+python3 -I - "$WORK/out-capped/$SPLIT_SESSION.json" "$REQ_BEFORE" "$REQ_AFTER" \
   <<'PY' || fail "split-depth-cap assertions"
 import json, sys
 
@@ -735,7 +735,7 @@ PY
 #
 # Its own stub instance, because the refusal is keyed on a chat-completion
 # ordinal and the shared stub's counter carries every earlier leg in the file.
-python3 "$BENCH/tests/openai-stub.py" --model bench-model \
+python3 -I "$BENCH/tests/openai-stub.py" --model bench-model \
   --content-filter-request 1 --empty-content-request 2 \
   > "$WORK/stub-refuse.out" 2>&1 &
 REFUSE_PID="$!"
@@ -748,7 +748,7 @@ for _ in $(seq 1 50); do
 done
 [[ -n "$REFUSE_ADDR" ]] || fail "refusal stub never reported its address"
 
-python3 - "$WORK/model-endpoints.json" "$REFUSE_ADDR" <<'PY' || fail "could not register the refusal stub"
+python3 -I - "$WORK/model-endpoints.json" "$REFUSE_ADDR" <<'PY' || fail "could not register the refusal stub"
 import json, sys
 path, addr = sys.argv[1], sys.argv[2]
 doc = json.load(open(path, encoding="utf-8"))
@@ -760,14 +760,14 @@ json.dump(doc, open(path, "w", encoding="utf-8"), indent=2)
 PY
 
 DERIVE_BENCH_STUB_KEY="derive-bench-stub-placeholder-key" \
-  python3 "$BENCH/run.py" --candidate split-refuse --endpoint-id bench-stub-refuse \
+  python3 -I "$BENCH/run.py" --candidate split-refuse --endpoint-id bench-stub-refuse \
     --model bench-model --set t-split --session "$SPLIT_SESSION" --data-dir "$DATA" \
     --no-min-content-guard --endpoints "$WORK/model-endpoints.json" \
     --max-prompt-bytes "$SPLIT_CEILING" --out "$WORK/out-refuse" \
   > "$WORK/run-refuse.log" 2>&1 \
   || { cat "$WORK/run-refuse.log" >&2; fail "run.py (refusal) failed"; }
 
-python3 - "$WORK/out-refuse/$SPLIT_SESSION.json" <<'PY' || fail "refusal-classification assertions"
+python3 -I - "$WORK/out-refuse/$SPLIT_SESSION.json" <<'PY' || fail "refusal-classification assertions"
 import json, sys
 
 r = json.load(open(sys.argv[1]))
@@ -821,7 +821,7 @@ REFUSE_PID=""
 # CLI — the whole premise of the bench is that it windows what production
 # windows.
 MEMOIRE_BASE_URL="$BASE" MEMOIRE_TOKEN_FILE="$SRC_HOME/token" \
-  python3 "$BENCH/freeze.py" --set t-rhythm --session "$RHYTHM_SESSION" \
+  python3 -I "$BENCH/freeze.py" --set t-rhythm --session "$RHYTHM_SESSION" \
     --data-dir "$DATA" \
   > "$WORK/freeze-rhythm.log" 2>&1 \
   || { cat "$WORK/freeze-rhythm.log" >&2; fail "freeze.py (rhythm session)"; }
@@ -831,7 +831,7 @@ MEMOIRE_BASE_URL="$BASE" MEMOIRE_TOKEN_FILE="$SRC_HOME/token" \
 run_rhythm() { # run_rhythm <label> <out> [extra args...]
   local label="$1" out="$2"; shift 2
   DERIVE_BENCH_STUB_KEY="derive-bench-stub-placeholder-key" \
-    python3 "$BENCH/run.py" --candidate "$label" --endpoint-id bench-stub \
+    python3 -I "$BENCH/run.py" --candidate "$label" --endpoint-id bench-stub \
       --model bench-model --set t-rhythm --session "$RHYTHM_SESSION" \
       --data-dir "$DATA" --no-min-content-guard \
       --endpoints "$WORK/model-endpoints.json" --out "$out" "$@" \
@@ -848,7 +848,7 @@ run_rhythm rhythm-whole "$WORK/out-rhythm-whole" \
   --max-prompt-bytes 100000000 --no-rhythm-cuts
 run_rhythm rhythm-probe "$WORK/out-rhythm-probe" --max-prompt-bytes 100000000
 
-RHYTHM_PLAN="$(python3 - "$WORK/out-rhythm-whole/$RHYTHM_SESSION.json" \
+RHYTHM_PLAN="$(python3 -I - "$WORK/out-rhythm-whole/$RHYTHM_SESSION.json" \
   "$WORK/out-rhythm-probe/$RHYTHM_SESSION.json" <<'PY'
 import json, sys
 
@@ -883,7 +883,7 @@ run_rhythm rhythm-a "$WORK/out-rhythm-a" --max-prompt-bytes "$RHYTHM_CEILING"
 # must be reproducible, and so must the resulting input hashes.
 run_rhythm rhythm-b "$WORK/out-rhythm-b" --max-prompt-bytes "$RHYTHM_CEILING"
 
-python3 - "$WORK/out-rhythm-a/$RHYTHM_SESSION.json" \
+python3 -I - "$WORK/out-rhythm-a/$RHYTHM_SESSION.json" \
   "$WORK/out-rhythm-b/$RHYTHM_SESSION.json" "$RHYTHM_CEILING" \
   <<'PY' || fail "rhythm-cut assertions"
 import json, sys
@@ -955,7 +955,7 @@ PY
 run_rhythm rhythm-halve "$WORK/out-rhythm-halve" \
   --max-prompt-bytes "$RHYTHM_HALVE_CEILING"
 
-python3 - "$WORK/out-rhythm-halve/$RHYTHM_SESSION.json" "$RHYTHM_HALVE_CEILING" \
+python3 -I - "$WORK/out-rhythm-halve/$RHYTHM_SESSION.json" "$RHYTHM_HALVE_CEILING" \
   <<'PY' || fail "rhythm-plus-halving assertions"
 import json, sys
 
@@ -1000,7 +1000,7 @@ PY
 run_rhythm rhythm-off "$WORK/out-rhythm-off" \
   --max-prompt-bytes "$RHYTHM_CEILING" --no-rhythm-cuts
 
-python3 - "$WORK/out-rhythm-off/$RHYTHM_SESSION.json" <<'PY' \
+python3 -I - "$WORK/out-rhythm-off/$RHYTHM_SESSION.json" <<'PY' \
   || fail "no-rhythm-cuts assertions"
 import json, sys
 
@@ -1035,7 +1035,7 @@ PY
 run_rhythm rhythm-fail "$WORK/out-rhythm-fail" \
   --max-prompt-bytes 100000000 --cut-gap-seconds=-1
 
-python3 - "$WORK/out-rhythm-fail/$RHYTHM_SESSION.json" <<'PY' \
+python3 -I - "$WORK/out-rhythm-fail/$RHYTHM_SESSION.json" <<'PY' \
   || fail "rhythm fail-open assertions"
 import json, sys
 
@@ -1069,7 +1069,7 @@ check_no_secret "$WORK/out-rhythm-a" "$WORK/out-rhythm-halve" \
 # (the Go half is TestNearDupGolden* in modelderive), so a change to either
 # implementation that moves a score or flips a policy hit fails here rather
 # than silently aligning packs under a policy production no longer runs.
-python3 "$BENCH/tests/neardup-test.py" \
+python3 -I "$BENCH/tests/neardup-test.py" \
   || fail "the bench's near-dup port diverged from the golden vectors"
 
 # --- 6. pack / ballot / scorecard -------------------------------------------
@@ -1078,7 +1078,7 @@ python3 "$BENCH/tests/neardup-test.py" \
 # is not. The run driver's real output was already asserted in leg 4.
 DATA2="$WORK/data2"
 PACKOUT="$WORK/out-packs"
-python3 - "$DATA2" "$PACKOUT" <<'PY' || fail "could not build synthetic pack inputs"
+python3 -I - "$DATA2" "$PACKOUT" <<'PY' || fail "could not build synthetic pack inputs"
 import json, os, sys
 
 data_dir, out_dir = sys.argv[1], sys.argv[2]
@@ -1273,10 +1273,10 @@ write(f"{run_dir}/_summary.json", {
 print("synthetic pack inputs: OK")
 PY
 
-python3 "$BENCH/pack.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
+python3 -I "$BENCH/pack.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
   > "$WORK/pack.log" 2>&1 || { cat "$WORK/pack.log" >&2; fail "pack.py failed"; }
 
-python3 - "$PACKOUT" <<'PY' || fail "pack assertions"
+python3 -I - "$PACKOUT" <<'PY' || fail "pack assertions"
 import glob, json, os, sys
 
 out = sys.argv[1]
@@ -1338,7 +1338,7 @@ PY
 
 # The withheld row survives in the user's own gitignored baseline file — the
 # ruling stays re-decidable without re-collecting from the store.
-python3 - "$DATA2/t2/incumbent/pack-a.json" <<'PY' || fail "soft-delete custody"
+python3 -I - "$DATA2/t2/incumbent/pack-a.json" <<'PY' || fail "soft-delete custody"
 import json, sys
 b = json.load(open(sys.argv[1]))
 assert b["counts"]["soft_deleted"] == 1, b["counts"]
@@ -1384,13 +1384,13 @@ STRIPOUT="$WORK/out-stripped"
 mkdir -p "$STRIPOUT"
 cp -r "$DATA2" "$STRIPPED"
 cp -r "$PACKOUT/synthcand" "$STRIPOUT/synthcand"
-python3 - "$STRIPOUT/synthcand/pack-a.json" <<'PY' || fail "could not strip event_ids"
+python3 -I - "$STRIPOUT/synthcand/pack-a.json" <<'PY' || fail "could not strip event_ids"
 import json, sys
 result = json.load(open(sys.argv[1]))
 del result["replay"]["event_ids"]
 json.dump(result, open(sys.argv[1], "w"), indent=2, sort_keys=True)
 PY
-if python3 "$BENCH/pack.py" --set t2 --data-dir "$STRIPPED" --out "$STRIPOUT" \
+if python3 -I "$BENCH/pack.py" --set t2 --data-dir "$STRIPPED" --out "$STRIPOUT" \
   --session pack-a > "$WORK/pack-stripped.log" 2>&1; then
   cat "$WORK/pack-stripped.log" >&2
   fail "pack.py packed a candidate result carrying no replay.event_ids"
@@ -1400,7 +1400,7 @@ grep -q "re-run the candidate" "$WORK/pack-stripped.log" \
 
 # --- 6b. ballots and the scorecard ------------------------------------------
 fill_ballots() { # fill_ballots <mode> [out-dir]
-  python3 - "${2:-$PACKOUT}" "$1" <<'PY' || fail "could not fill ballots ($1)"
+  python3 -I - "${2:-$PACKOUT}" "$1" <<'PY' || fail "could not fill ballots ($1)"
 import glob, json, os, sys
 
 out, mode = sys.argv[1], sys.argv[2]
@@ -1440,7 +1440,7 @@ PY
 # Each malformed shape must be refused BY FILE, with its reason intact.
 expect_ballot_refusal() { # expect_ballot_refusal <mode> <needle>
   fill_ballots "$1"
-  if python3 "$BENCH/scorecard.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
+  if python3 -I "$BENCH/scorecard.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
     --check-ballots > "$WORK/ballots-$1.log" 2>&1; then
     cat "$WORK/ballots-$1.log" >&2
     fail "scorecard accepted a '$1' ballot"
@@ -1453,17 +1453,17 @@ expect_ballot_refusal() { # expect_ballot_refusal <mode> <needle>
 
 # An untouched ballot is UNFILLED, not malformed — a mid-flight bench must not
 # read as broken.
-python3 "$BENCH/scorecard.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
+python3 -I "$BENCH/scorecard.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
   --check-ballots > "$WORK/ballots-pending.log" 2>&1 \
   || { cat "$WORK/ballots-pending.log" >&2; fail "an unfilled ballot must validate, not refuse"; }
 grep -q "2 ballot(s) parsed, 0 filled, 0 refused" "$WORK/ballots-pending.log" \
   || { cat "$WORK/ballots-pending.log" >&2; fail "unfilled ballots misreported"; }
 
 fill_ballots valid
-python3 "$BENCH/scorecard.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
+python3 -I "$BENCH/scorecard.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
   > "$WORK/scorecard.log" 2>&1 || { cat "$WORK/scorecard.log" >&2; fail "scorecard.py failed"; }
 
-python3 - "$PACKOUT" <<'PY' || fail "scorecard assertions"
+python3 -I - "$PACKOUT" <<'PY' || fail "scorecard assertions"
 import json, os, sys
 
 out = sys.argv[1]
@@ -1520,7 +1520,7 @@ check_no_secret "$PACKOUT" "$DATA2"
 # and the card must say so, rather than refusing the whole run: the other
 # session in the same bench is still comparable (memoire:D0048).
 DIVOUT="$WORK/out-divergent"
-python3 - "$PACKOUT" "$DIVOUT" <<'PY' || fail "could not build the divergent case"
+python3 -I - "$PACKOUT" "$DIVOUT" <<'PY' || fail "could not build the divergent case"
 import json, os, shutil, sys
 
 src, dst = sys.argv[1], sys.argv[2]
@@ -1545,14 +1545,14 @@ for label, hash_a in (("cand-a", "sha256:synthetic-input-hash"),
 print("divergent candidates: OK")
 PY
 
-python3 "$BENCH/pack.py" --set t2 --data-dir "$DATA2" --out "$DIVOUT" \
+python3 -I "$BENCH/pack.py" --set t2 --data-dir "$DATA2" --out "$DIVOUT" \
   > "$WORK/pack-div.log" 2>&1 || { cat "$WORK/pack-div.log" >&2; fail "pack.py (divergent)"; }
 fill_ballots valid "$DIVOUT"
-python3 "$BENCH/scorecard.py" --set t2 --data-dir "$DATA2" --out "$DIVOUT" \
+python3 -I "$BENCH/scorecard.py" --set t2 --data-dir "$DATA2" --out "$DIVOUT" \
   > "$WORK/scorecard-div.log" 2>&1 \
   || { cat "$WORK/scorecard-div.log" >&2; fail "scorecard.py (divergent)"; }
 
-python3 - "$DIVOUT" <<'PY' || fail "divergence-exclusion assertions"
+python3 -I - "$DIVOUT" <<'PY' || fail "divergence-exclusion assertions"
 import json, os, sys
 
 out = sys.argv[1]
@@ -1581,7 +1581,7 @@ PY
 # --- 6d. one authoritative pack per candidate x session ---------------------
 # Runs LAST: --force drops the ballots filled above, so nothing may depend on
 # them past this point.
-if python3 "$BENCH/pack.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
+if python3 -I "$BENCH/pack.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" \
   > "$WORK/pack-rerun.log" 2>&1; then
   cat "$WORK/pack-rerun.log" >&2
   fail "pack.py packed a second comparison for a candidate/session pair"
@@ -1589,11 +1589,11 @@ fi
 grep -q "already has a pack for session" "$WORK/pack-rerun.log" \
   || { cat "$WORK/pack-rerun.log" >&2; fail "the duplicate-pack refusal lost its reason"; }
 
-python3 "$BENCH/pack.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" --force \
+python3 -I "$BENCH/pack.py" --set t2 --data-dir "$DATA2" --out "$PACKOUT" --force \
   > "$WORK/pack-force.log" 2>&1 \
   || { cat "$WORK/pack-force.log" >&2; fail "pack.py --force failed"; }
 
-python3 - "$PACKOUT" <<'PY' || fail "pack replacement assertions"
+python3 -I - "$PACKOUT" <<'PY' || fail "pack replacement assertions"
 import glob, json, os, sys
 
 out = sys.argv[1]
@@ -1615,7 +1615,7 @@ PY
 
 # --- 7. the specialist prompt-adapter shim ----------------------------------
 # Unit half: translation and proxy behavior against a scripted upstream.
-python3 "$BENCH/tests/shim-test.py" \
+python3 -I "$BENCH/tests/shim-test.py" \
   || fail "the specialist shim's translation or proxy behavior regressed"
 
 # End-to-end half: a real shim process in front of the suite's own stub,
@@ -1631,7 +1631,7 @@ shim_e2e() { # mode canned-json-file expected-kind expected-text
   local stub_out="$SHIM_WORK/$mode-stub.out" shim_out="$SHIM_WORK/$mode-shim.out"
   local stub_pid shim_pid stub_addr="" shim_addr=""
 
-  python3 "$BENCH/tests/openai-stub.py" --model specialist-model \
+  python3 -I "$BENCH/tests/openai-stub.py" --model specialist-model \
     --canned-response-file "$canned" > "$stub_out" 2>&1 &
   stub_pid="$!"
   for _ in $(seq 1 50); do
@@ -1642,7 +1642,7 @@ shim_e2e() { # mode canned-json-file expected-kind expected-text
   done
   [[ -n "$stub_addr" ]] || fail "$mode stub never reported its address"
 
-  python3 "$BENCH/shim.py" --mode "$mode" --listen 127.0.0.1:0 \
+  python3 -I "$BENCH/shim.py" --mode "$mode" --listen 127.0.0.1:0 \
     --upstream "http://$stub_addr" --log "$SHIM_WORK/$mode.log" \
     > "$shim_out" 2>&1 &
   shim_pid="$!"
@@ -1654,7 +1654,7 @@ shim_e2e() { # mode canned-json-file expected-kind expected-text
   done
   [[ -n "$shim_addr" ]] || fail "$mode shim never reported its address"
 
-  python3 - "$shim_addr" "$BENCH/tests/derive-prompt-fixture.txt" \
+  python3 -I - "$shim_addr" "$BENCH/tests/derive-prompt-fixture.txt" \
     "$want_kind" "$want_text" <<'PY'
 import json, sys, urllib.request
 

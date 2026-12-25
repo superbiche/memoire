@@ -206,9 +206,8 @@ always serves its row. Two things identify them, both read-side only:
   stay visible. Nothing is rewritten.
 
 **The tool descriptions carry the standing rule for the consumer** (operator
-ruling 2026-09-25, `docs/rework/retrieval-consumer/README.md` "Ruled"; text
-rewritten by L0010, 2026-11-01): the memory skill is never loaded by agents,
-the tool declaration is the carrier they always read. `services/mcp/tools.go`
+ruling 2026-09-25; text rewritten by L0010, 2026-11-01): the memory skill is
+never loaded by agents, the tool declaration is the carrier they always read. `services/mcp/tools.go`
 appends two constants to the descriptions — `memoryRule` on all four tools
 (Memoire is a dated capture log: raw records of what happened, prompts, tool
 calls, tool output, ids; dated evidence, not current truth; for what was

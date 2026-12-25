@@ -18,6 +18,7 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
+import { children, onClock } from "./test-clock.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const extPath = process.env.MEMOIRE_PI_EXTENSION_PATH
@@ -120,10 +121,27 @@ for (const mode of ["fail", "empty", "hang"]) {
   const ctx = makeCtx(`s-${mode}`, []);
   await fire(pi, "session_start", { type: "session_start", reason: "startup" }, ctx);
   setMode("inject", mode);
-  const t0 = Date.now();
-  const e = startEvent(); await fire(pi, "before_agent_start", e, ctx);
+  // The clock stands still while a process runs: `timeout` ends the hanging injector (exit 124), whatever the
+  // load of the host, and the extension's own limits are never reached.
+  const e = startEvent(); const { stuck, waited } = await onClock(() => fire(pi, "before_agent_start", e, ctx));
   check(!("memoire" in e.systemPromptOptions.sections), `injection ${mode}: no section`);
-  check(Date.now() - t0 < 6000, `injection ${mode}: released within the deadline (${Date.now() - t0} ms)`);
+  check(!stuck && waited === 0, `injection ${mode}: the prompt is released (${waited} ms on the extension's timer)`);
+  const ran = children.at(-1);
+  check([ran.file, ...ran.args].join(" ") === `timeout -k 2 2 ${process.env.MEMOIRE_INJECT_SCRIPT}` && ran.options.timeout === 4000, `injection ${mode}: runs under the deadline (${ran.file} ${ran.args.join(" ")}, ${ran.options.timeout} ms)`);
+  check(ran.child.exitCode === { fail: 1, empty: 0, hang: 124 }[mode], `injection ${mode}: exit ${ran.child.exitCode}`);
+}
+// A `timeout` that does not do its work: the extension's own timer releases the prompt.
+{
+  const bin = path.join(root, "bin"), savedPath = process.env.PATH;
+  fs.mkdirSync(bin); fs.writeFileSync(path.join(bin, "timeout"), "#!/bin/sh\nexec sleep 600\n", { mode: 0o755 });
+  const pi = makePi(); memoire(pi);
+  const ctx = makeCtx("s-belt", []);
+  await fire(pi, "session_start", { type: "session_start", reason: "startup" }, ctx);
+  process.env.PATH = `${bin}:${savedPath}`;
+  const e = startEvent(); const { stuck, waited } = await onClock(() => fire(pi, "before_agent_start", e, ctx), { hung: true });
+  process.env.PATH = savedPath;
+  children.at(-1).child.kill("SIGKILL");
+  check(!stuck && waited === 4500 && !("memoire" in e.systemPromptOptions.sections), `injection: released by the extension's own timer (${waited} ms)`);
 }
 setMode("inject", "ok");
 

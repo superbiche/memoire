@@ -264,21 +264,26 @@ printf '2\\t3\\t1\\t1\\t300\\n'; exit 1")"
     cp "$FIXTURES/rollout-2026-05-01T09-00-00-census-alpha.jsonl" "$d/ss/rollout-known.jsonl"
     touch -d '10 minutes ago' "$d/ss/rollout-known.jsonl"
     # The adapter's clock stands still, and each queue write moves it by 285 s. The adapter gets 570 s (the
-    # tick's 600 s bound less its margin of 30 s): it stops by itself after two writes, on any host.
+    # tick's 600 s bound less its margin of 30 s): it stops by itself after two writes, on any host. The clock
+    # is read from the log of the writes each time a child has ended. No signal moves it: bash can lose the
+    # status of a child whose `wait` a signal cuts short (127 on the next wait), and the write then looks failed.
     cat > "$WORK/clock.env" <<'CLOCK'
 case "$0" in *memoire-capture-codex-rollout.sh)
-  export CLOCK_PID=$$; clock=$EPOCHSECONDS; unset EPOCHSECONDS; EPOCHSECONDS=$clock
-  trap 'EPOCHSECONDS=$((EPOCHSECONDS + 285)) SIGNALS=$((SIGNALS + 1))' USR1 ;;   # (SIGNALS: see await in the adapter)
+  clock=$EPOCHSECONDS; unset EPOCHSECONDS; EPOCHSECONDS=$clock; : > "$CLOCK_WRITES"
+  wait() {
+    local rc writes; builtin wait "$@"; rc=$?
+    mapfile -t writes < "$CLOCK_WRITES"; EPOCHSECONDS=$((clock + 285 * ${#writes[@]}))
+    return "$rc"
+  } ;;
 esac
 CLOCK
     cat > "$WORK/bin/slowq" <<SLOWQ
 #!/usr/bin/env bash
 echo write >> "$d/writes"
-kill -USR1 "\$CLOCK_PID"
 exec "$QUEUE_BIN" "\$@"
 SLOWQ
     chmod +x "$WORK/bin/slowq"
-    run_tick "$d" MEMOIRE_CAPTURE_CODEX=1 BASH_ENV="$WORK/clock.env" MEMOIRE_QUEUE_BIN="$WORK/bin/slowq" MEMOIRE_CODEX_BATCH_RECORDS=5 MEMOIRE_CODEX_TICK_TIMEOUT=600
+    run_tick "$d" MEMOIRE_CAPTURE_CODEX=1 BASH_ENV="$WORK/clock.env" CLOCK_WRITES="$d/writes" MEMOIRE_QUEUE_BIN="$WORK/bin/slowq" MEMOIRE_CODEX_BATCH_RECORDS=5 MEMOIRE_CODEX_TICK_TIMEOUT=600
     line="$(cat "$(LOGF "$d")")"
     [[ "$(grep -c . <<<"$line")" == 1 && "$line" == *" stopped=1 "* && "$line" == *" rc=0"* && "$line" =~ stop=\"[^\"]*rollout-known.jsonl:\ bound\ reached\ at\ line\ [0-9]+,\ [0-9]+\ lines\ left\" ]] \
       || fail "detail: a real bounded run must log its stop line in its one line: $line"

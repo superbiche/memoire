@@ -23,7 +23,7 @@ There are two deliverables:
 - **This reference**, with focused chapters and reusable templates. It explains the whole design and remains useful after the first implementation.
 - **[First-agent handoff](FIRST-AGENT-HANDOFF.md)**, which limits the first implementation to a measured, replayable capture-normalization-to-observation path. Meetings are downstream consumers, not its completion criterion.
 
-The modular reference is the maintained form. The [single-file edition](REFERENCE-COMPLETE.md) is supplied as a reading convenience; regenerate it with `python3 build_reference.py` rather than editing both independently.
+The modular reference is the maintained form. The [single-file edition](REFERENCE-COMPLETE.md) is supplied as a reading convenience; regenerate it with `python3 -I build_reference.py` rather than editing both independently.
 
 ## The design in twelve commitments
 

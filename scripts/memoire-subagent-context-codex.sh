@@ -35,7 +35,7 @@ IFS=$'\x1f' read -r SA_SESSION TRANSCRIPT SA_AGENT SA_ATYPE PCWD < <(
 sa_dir_gate "$PCWD" "$PWD"
 
 sa_mktmp || sa_done "error=mktemp"
-sa_run "$SA_TMP/parent.json" python3 "$SA_DIR/memoire-codex-parent.py" "$TRANSCRIPT" "$SA_AGENT" || sa_done "error=parent-resolver"
+sa_run "$SA_TMP/parent.json" python3 -I "$SA_DIR/memoire-codex-parent.py" "$TRANSCRIPT" "$SA_AGENT" || sa_done "error=parent-resolver"
 PARENT_ERROR="$(jq -r '.error // empty' "$SA_TMP/parent.json")"
 [[ -z "$PARENT_ERROR" ]] || sa_done "error=$PARENT_ERROR"
 IFS=$'\x1f' read -r TRANSCRIPT PARENT_ID PCWD CHILD_CWD < <(

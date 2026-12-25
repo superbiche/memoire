@@ -27,17 +27,24 @@ fail() {
   exit 1
 }
 
-# Fake curl: records its argv, answers per FAKE_CURL_CODE.
+# shellcheck source=tests/test-clock.sh
+source "$ROOT/tests/test-clock.sh"
+clock_install "$WORK"
+
+# Fake curl: records its argv, answers per FAKE_CURL_CODE. With FAKE_CURL_BLOCKS, the call lasts
+# as long as its -m allows, on the test's clock.
 cat > "$WORK/bin/curl" <<FAKE
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$ARGV_LOG"
+if [[ -n "\${FAKE_CURL_BLOCKS:-}" && "\$*" =~ \ -m\ ([0-9]+)\  ]]; then "\$VT_BIN/tick" "\$(( BASH_REMATCH[1] * 1000 ))" >/dev/null; fi
 printf '%s' "\${FAKE_CURL_CODE:-200}"
 exit 0
 FAKE
 chmod +x "$WORK/bin/curl"
 
-run_prewarm() { # extra env...
-  env PATH="$WORK/bin:$PATH" \
+run_prewarm() { # extra env...; on a clock of its own: only a sleep and a blocked curl take time
+  clock_new "$WORK/vt"
+  vt env PATH="$WORK/bin:$VT_BIN:$PATH" VT_EPOCH=1 \
     MEMOIRE_HOME="$WORK/home" \
     REVEILLE_API_KEY="sekret-value-123" \
     MEMOIRE_PREWARM_DEADLINE_S=3 \
@@ -55,11 +62,17 @@ grep -q -- "-H @" "$ARGV_LOG" || fail "header must be passed via @file"
 
 # --- prewarm: persistent 503 -> hard deadline, fail-open --------------------
 : > "$LOG"; : > "$ARGV_LOG"
-start=$(date +%s)
+took() { echo $(( $(< "$VT/now") - VT_T0 )); }   # ms, on the clock of the run
 run_prewarm FAKE_CURL_CODE=503 || fail "prewarm must exit 0 on deadline"
-elapsed=$(( $(date +%s) - start ))
 grep -q "prewarm deadline" "$LOG" || fail "deadline marker missing"
-(( elapsed <= 8 )) || fail "deadline must be hard (took ${elapsed}s for a 3s budget)"
+[[ "$(took)" == 3000 ]] || fail "deadline must be hard (took $(took) ms for a 3s budget)"
+# a proxy that never answers: each attempt gets the attempt limit, and the last one what is left
+: > "$LOG"; : > "$ARGV_LOG"
+run_prewarm FAKE_CURL_CODE=000 FAKE_CURL_BLOCKS=1 MEMOIRE_PREWARM_DEADLINE_S=50 MEMOIRE_PREWARM_ATTEMPT_TIMEOUT_S=20 \
+  || fail "prewarm must exit 0 when no attempt gets an answer"
+grep -q "prewarm deadline .* attempts=2 " "$LOG" || fail "deadline marker missing after two blocked attempts"
+[[ "$(grep -o -- '-m [0-9]*' "$ARGV_LOG" | paste -sd, -)" == "-m 20,-m 15" ]] || fail "an attempt is capped by its limit, then by the remaining budget"
+[[ "$(took)" == 50000 ]] || fail "blocked attempts must not pass the deadline (took $(took) ms for a 50s budget)"
 
 # --- prewarm: missing key -> skip marker, no curl call ----------------------
 : > "$LOG"; : > "$ARGV_LOG"
