@@ -61,7 +61,7 @@ done
 
 # 5. The PostgreSQL lane runs every Go test of the API: one `go test` over the
 # whole tree, without a flag that leaves tests out. A Go file that reads
-# MEMOIRE_TEST_PG_URL anywhere else would never see a server. CI runs that lane.
+# MEMOIRE_TEST_PG_URL anywhere else would never see a server.
 pg_recipe="$(sed -n '/^test-pg:/,/^$/p' Makefile)"
 [[ "$(grep -c 'go test' <<<"$pg_recipe")" -eq 1 ]] || fail "test-pg must be a single go test"
 grep -qE 'MEMOIRE_TEST_PG_URL=.* go test .*\./services/api/\.\.\.( |$)' <<<"$pg_recipe" ||
@@ -71,7 +71,36 @@ grep -qE -- ' --?(test\.)?(run|skip|short|list)\b' <<<"$pg_recipe" &&
 outside="$(grep -rl --include='*.go' --exclude-dir=node_modules --exclude-dir=tmp MEMOIRE_TEST_PG_URL . |
   grep -v '^\./services/api/' || true)"
 [[ -z "$outside" ]] || fail "PostgreSQL tests outside services/api, which test-pg does not reach: $outside"
-grep -qE '^ +run: make test-pg$' .github/workflows/ci.yml || fail "CI does not run make test-pg"
+# Inside that tree, a test still runs nowhere when it waits for another variable
+# or when the lane's build context excludes its file; the job stays green.
+pg_tags="$(sed -n "s/^GO_TAGS := //p" Makefile)"
+grep -qF -- "-tags '\$(GO_TAGS)'" <<<"$pg_recipe" || fail "test-pg does not build with GO_TAGS"
+# The two commands below take their server from a variable of their own.
+left_out="$(GOWORK=off go run ./scripts/tests/pg-test-gates/main.go -tags "$pg_tags" -var MEMOIRE_TEST_PG_URL \
+  -allow services/api/cmd/pgshadow/main.go:MEMOIRE_PG_URL \
+  -allow services/api/cmd/searchcompare/main.go:MEMOIRE_PG_URL services/api)" ||
+  fail "test-pg leaves tests out, or pg-test-gates could not judge: $left_out"
+
+# CI runs the lane on every event, and its failure fails the workflow. Only the
+# keys of the job and of the step that runs the lane count: another job or step
+# may have conditions of its own.
+pg_job="$(awk '/^  [A-Za-z0-9_-]+:/{on = ($1 == "test-pg:")} on' .github/workflows/ci.yml)"
+run_line='^ +(- +)?run: +make test-pg *( #.*)?$'
+grep -qE "$run_line" <<<"$pg_job" || fail "the CI job test-pg does not run make test-pg"
+pg_keys="$(awk -v run_line="$run_line" '
+  function flush() { if (step ~ /./ && lane) printf "%s", step; step = ""; lane = 0 }
+  /^    steps:/ { steps = 1; next }
+  /^    [^ #-]/ { flush(); steps = 0 }
+  !steps { print; next }
+  match($0, /^ +- /) { if (!dash) dash = RLENGTH; if (RLENGTH == dash) flush() }
+  { step = step $0 "\n"; if ($0 ~ run_line) lane = 1 }
+  END { flush() }
+' <<<"$pg_job")"
+key() { printf '^ +(- +)?["'\'']?%s["'\'']?[[:space:]]*:' "$1"; }
+grep -qE "$(key if)" <<<"$pg_keys" && fail "the CI job test-pg, or its lane step, is conditional (if)"
+may_fail="$(grep -E "$(key continue-on-error)" <<<"$pg_keys" |
+  grep -vE ':[[:space:]]*(false|False|FALSE)[[:space:]]*([[:space:]]#.*)?$' || true)"
+[[ -z "$may_fail" ]] || fail "a failure of the CI job test-pg does not fail the workflow (continue-on-error)"
 
 # 6. `make test` shows this host's capture coverage and never publishes it: the
 # published file belongs to the coverage timer.
