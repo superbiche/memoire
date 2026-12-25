@@ -28,6 +28,21 @@ fail() {
   exit 1
 }
 
+# What hangs below would hang for ten minutes, and leaves <case>/ended if it is ever waited for: a case
+# asks whether the wrapper stopped it, never how long that took on this host.
+# shellcheck source=tests/test-clock.sh
+source "$ROOT/tests/test-clock.sh"
+gone() { # gone <pidfile> — the recorded process is dead (or a zombie); a KILL needs a moment to land
+  local pid state i
+  pid="$(cat "$1")" || return 1
+  for ((i = 0; i < 6000; i++)); do
+    state="$(ps -o stat= -p "$pid" 2>/dev/null)" || return 0
+    [[ -z "$state" || "$state" == Z* ]] && return 0
+    sleep 0.02
+  done
+  return 1
+}
+
 stage() { # stage <dir> — copy wrapper into a fresh dir, return its path
   mkdir -p "$WORK/$1"
   cp "$WRAPPER" "$WORK/$1/memoire-inject-envelope.sh"
@@ -67,50 +82,47 @@ OUT="$(printf '{"cwd":"/tmp/x"}' | "$WORK/empty/memoire-inject-envelope.sh")" \
 
 # --- 3. TERM-ignoring hung inner script is still killed (-k escalation) ------
 stage hang
-printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 30\n' > "$WORK/hang/memoire-inject-claude.sh"
-chmod +x "$WORK/hang/memoire-inject-claude.sh"
-START="$(date +%s)"
-OUT="$(printf '{"cwd":"/tmp/x"}' | MEMOIRE_INJECT_WRAPPER_TIMEOUT=1 "$WORK/hang/memoire-inject-envelope.sh")" \
+hangs() { # hangs <case> [first line]: an inner script that says it hangs, then does
+  printf '#!/usr/bin/env bash\n%s\necho partial\necho "$$" > "%s/pid"\nsleep 600\n: > "%s/ended"\n' "${2:-}" "$WORK/$1" "$WORK/$1" \
+    > "$WORK/$1/memoire-inject-claude.sh"
+  chmod +x "$WORK/$1/memoire-inject-claude.sh"
+  timeout_install "$WORK/$1/bin" "$WORK/$1/memoire-inject-claude.sh" "$WORK/$1/pid"   # the deadline comes when it hangs
+}
+hangs hang 'trap "" TERM'
+OUT="$(printf '{"cwd":"/tmp/x"}' | PATH="$WORK/hang/bin:$PATH" MEMOIRE_INJECT_WRAPPER_TIMEOUT=1 "$WORK/hang/memoire-inject-envelope.sh")" \
   || fail "hang: wrapper exited nonzero"
-ELAPSED=$(( $(date +%s) - START ))
 [[ -z "$OUT" ]] || fail "hang: wrapper emitted output from a killed inner script"
-(( ELAPSED < 10 )) || fail "hang: wrapper took ${ELAPSED}s, TERM-ignoring inner not killed"
+[[ "$(cat "$WORK/hang/bin/timeout.args")" == "-k 2 1 $WORK/hang/memoire-inject-claude.sh" ]] \
+  || fail "hang: want one inner run under a 1 s deadline and a 2 s kill delay: $(cat "$WORK/hang/bin/timeout.args")"
+{ gone "$WORK/hang/pid" && [[ ! -e "$WORK/hang/ended" ]]; } || fail "hang: TERM-ignoring inner not killed"
 
 # --- 4. invalid deadline (0 disables GNU timeout) falls back to the default --
 stage junk
-printf '#!/usr/bin/env bash\nsleep 30\n' > "$WORK/junk/memoire-inject-claude.sh"
-chmod +x "$WORK/junk/memoire-inject-claude.sh"
-START="$(date +%s)"
-OUT="$(printf '{"cwd":"/tmp/x"}' | MEMOIRE_INJECT_WRAPPER_TIMEOUT=0 "$WORK/junk/memoire-inject-envelope.sh")" \
+hangs junk
+OUT="$(printf '{"cwd":"/tmp/x"}' | PATH="$WORK/junk/bin:$PATH" MEMOIRE_INJECT_WRAPPER_TIMEOUT=0 "$WORK/junk/memoire-inject-envelope.sh")" \
   || fail "junk: wrapper exited nonzero"
-ELAPSED=$(( $(date +%s) - START ))
 [[ -z "$OUT" ]] || fail "junk: wrapper emitted output from a killed inner script"
-(( ELAPSED < 20 )) || fail "junk: deadline=0 not clamped, inner ran ${ELAPSED}s"
+[[ "$(cat "$WORK/junk/bin/timeout.args")" == "-k 2 10 $WORK/junk/memoire-inject-claude.sh" ]] \
+  || fail "junk: deadline=0 not clamped to the default: $(cat "$WORK/junk/bin/timeout.args")"
+{ gone "$WORK/junk/pid" && [[ ! -e "$WORK/junk/ended" ]]; } || fail "junk: the inner script was not stopped"
 
 # --- 5. a background child that keeps stdout open after the inner exits ------
 # No `timeout` implementation covers this one: the inner script is already
 # gone, only the pipe is still held. Its output must be delivered at once and
 # the child must not survive the wrapper.
-gone() { # gone <pidfile> — the recorded process is dead (or a zombie)
-  local pid state
-  pid="$(cat "$1")" || return 1
-  state="$(ps -o stat= -p "$pid" 2>/dev/null)" || return 0
-  [[ -z "$state" || "$state" == Z* ]]
-}
 stage holder
 cat > "$WORK/holder/memoire-inject-claude.sh" <<STUB
 #!/usr/bin/env bash
 cat
-( trap "" TERM; echo "\$BASHPID" > "$WORK/holder/pid"; exec sleep 30 ) &
+( trap "" TERM; echo "\$BASHPID" > "$WORK/holder/pid"; sleep 600; : > "$WORK/holder/ended" ) &
 while [[ ! -s "$WORK/holder/pid" ]]; do sleep 0.05; done
 exit 0
 STUB
 chmod +x "$WORK/holder/memoire-inject-claude.sh"
-START="$(date +%s)"
-OUT="$(printf 'hook json' | "$WORK/holder/memoire-inject-envelope.sh")" \
+timeout_install "$WORK/holder/bin" "$WORK/holder/memoire-inject-claude.sh"   # the deadline never comes: the inner script ends by itself
+OUT="$(printf 'hook json' | PATH="$WORK/holder/bin:$PATH" "$WORK/holder/memoire-inject-envelope.sh")" \
   || fail "holder: wrapper exited nonzero"
-ELAPSED=$(( $(date +%s) - START ))
-(( ELAPSED < 8 )) || fail "holder: wrapper took ${ELAPSED}s, a background child held the pipe"
+[[ ! -e "$WORK/holder/ended" ]] || fail "holder: the wrapper waited for a background child that held the pipe"
 [[ "$(jq -r '.hookSpecificOutput.additionalContext' <<<"$OUT")" == "hook json" ]] \
   || fail "holder: the hook JSON on stdin did not reach the inner script, or its output was lost: $OUT"
 gone "$WORK/holder/pid" || fail "holder: the background child survived the wrapper"
@@ -124,7 +136,7 @@ cat > "$WORK/direct/bin/timeout" <<'STUB'
 #!/usr/bin/env bash
 # timeout -k <kill_s> <deadline_s> <cmd>
 "$4" <&0 &
-sleep "$3"
+while [[ ! -s "${0%/bin/timeout}/pid" ]]; do sleep 0.02; done   # its time is out when the grandchild runs
 kill -KILL "$!"
 exit 137
 STUB
@@ -132,15 +144,13 @@ cat > "$WORK/direct/memoire-inject-claude.sh" <<STUB
 #!/usr/bin/env bash
 trap "" TERM
 echo partial
-( echo "\$BASHPID" > "$WORK/direct/pid"; exec sleep 30 )
+( echo "\$BASHPID" > "$WORK/direct/pid"; sleep 600; : > "$WORK/direct/ended" )
 STUB
 chmod +x "$WORK/direct/bin/timeout" "$WORK/direct/memoire-inject-claude.sh"
-START="$(date +%s)"
 OUT="$(printf '{"cwd":"/tmp/x"}' | PATH="$WORK/direct/bin:$PATH" MEMOIRE_INJECT_WRAPPER_TIMEOUT=1 "$WORK/direct/memoire-inject-envelope.sh")" \
   || fail "direct: wrapper exited nonzero"
-ELAPSED=$(( $(date +%s) - START ))
 [[ -z "$OUT" ]] || fail "direct: wrapper emitted partial output from a timed-out inner script"
-(( ELAPSED < 10 )) || fail "direct: wrapper took ${ELAPSED}s, a grandchild held the pipe"
+[[ ! -e "$WORK/direct/ended" ]] || fail "direct: the wrapper waited for a grandchild that held the pipe"
 gone "$WORK/direct/pid" || fail "direct: the grandchild survived the wrapper"
 
 echo "inject-envelope-test: OK"

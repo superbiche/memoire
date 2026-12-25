@@ -26,7 +26,10 @@ set -uo pipefail
 #   plugin    (B9b, B9f, B5, B8) through the node test
 #   round 3   N2 require-ran needs the suite's own OK line; A1 the block fits
 #             every accepted MAX_CHARS (parity extended); A2 log fields are
-#             stripped and bounded; N5 wall-time limits scale with a baseline
+#             stripped and bounded; N5 CPU limits scale with a baseline
+#
+# What a hook waits for is read on the test's own clock and what it computes in CPU time
+# (test-clock.sh): the wall clock of a loaded host is not a measure of the hook.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLAUDE="$ROOT/scripts/memoire-subagent-context-claude.sh"
@@ -69,17 +72,20 @@ unset MEMOIRE_PROJECT MEMOIRE_CAPTURE MEMOIRE_ATTRIB_FORK MEMOIRE_SUBAGENT_MAX_C
 LOGF="$MEMOIRE_HOME/hooks/subagent.log"
 PROJ="$SCRATCH/proj"; mkdir -p "$PROJ"; printf 'project: proj\n' > "$PROJ/.memoire"
 
-# N5: wall-time limits scale with a baseline measured now (a fixed jq workload, best of 3;
+# shellcheck source=test-clock.sh
+source "$TESTDIR/test-clock.sh"
+clock_install "$SCRATCH"
+# N5: CPU limits scale with a baseline measured now (the CPU time of a fixed jq workload, best of 3;
 # 150 ms on the development workstation): limit x baseline/150, clamped to [1.0, 3.0].
 # Printed, so a red run shows the limits it used.
 BASELINE_MS=999999
 for _i in 1 2 3; do
-  _s="$(date +%s%N)"; jq -n 'reduce range(0;1000000) as $i (0; .+$i)' >/dev/null 2>&1; _m=$(( ($(date +%s%N) - _s) / 1000000 ))
+  _m="$(cpu_ms jq -n 'reduce range(0;1000000) as $i (0; .+$i)')"
   (( _m < BASELINE_MS )) && BASELINE_MS="$_m"
 done
 SCALE_PCT=$(( BASELINE_MS * 100 / 150 )); (( SCALE_PCT < 100 )) && SCALE_PCT=100; (( SCALE_PCT > 300 )) && SCALE_PCT=300
 lim() { echo $(( $1 * SCALE_PCT / 100 )); }
-echo "test baseline: jq workload ${BASELINE_MS} ms (reference 150 ms), scale ${SCALE_PCT}% (range 100..300); limits used: big file $(lim 2000) ms, poll signal $(lim 1500) ms, poll bound [1400, $(lim 2300)) ms, codex margin limits x ${SCALE_PCT}%, spawn signal $(lim 800) ms" >&2
+echo "test baseline: jq workload ${BASELINE_MS} ms of CPU (reference 150 ms), scale ${SCALE_PCT}% (range 100..300); CPU limits used: big file $(lim 2000) ms, codex margin limits x ${SCALE_PCT}%, spawn signal $(lim 800) ms" >&2
 
 switch_on() { printf 'MEMOIRE_SUBAGENT_CONTEXT=on\n' > "$MEMOIRE_HOME/capture-tick.env"; }
 loglines() { [[ -f "$LOGF" ]] && wc -l < "$LOGF" || echo 0; }
@@ -99,6 +105,20 @@ payload() { # payload <transcript> [cwd] [turn_id]
 ctx() { jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null; }
 run_claude() { payload "$@" | ( cd "${RUN_CWD:-$PROJ}" && "$CLAUDE" ); }
 run_codex() { payload "$@" | ( cd "${RUN_CWD:-$PROJ}" && "$CODEX" ); }
+# on_clock <cmd...>: like vt, for a function of this file. clock_new first; then `waited hook` is what it waited for.
+on_clock() { ( export BASH_ENV="$VT_BIN/env.sh" PATH="$VT_BIN:$PATH"; "$@" ); }
+# best_cpu <cmd...>: BEST, the CPU time of the cheapest of three runs, and WAITED, the most one of them waited for
+# (each on a fresh clock; EACH=<file> is appended to GROWS after every wait)
+best_cpu() {
+  local i m w; BEST=999999999 WAITED=0
+  for i in 1 2 3; do
+    clock_new "$SCRATCH/vt"
+    [[ -z "${EACH:-}" ]] || export VT_EACH="$EACH" VT_FILE="$GROWS"
+    m="$(cpu_ms on_clock "$@")"; w="$(waited hook)"
+    (( m < BEST )) && BEST="$m"; (( w > WAITED )) && WAITED="$w"
+  done
+  unset VT_EACH VT_FILE
+}
 
 # ---- e2e (E1.4): deterministic ---------------------------------------------------
 switch_on
@@ -298,7 +318,7 @@ ok "no-anchor: the note stands in for the anchor" has "$blk" "(no operator promp
 ok "no-anchor: newest text kept" has "$blk" "TAIL-TEXT"
 ok "no-anchor: the ancient prompt is not resurrected" lacks "$blk" "ANCIENT-PROMPT"
 
-# tens of megabytes stay inside the injector's time bound (registered timeout 5 s)
+# tens of megabytes stay far inside the injector's registered timeout (5 s)
 T7="$SCRATCH/t7.jsonl"
 jq -nc --argjson n 700 'range($n) as $i | {type:"assistant",uuid:("c\($i)"),isSidechain:false,timestamp:"2026-09-30T10:04:00.000Z",message:{role:"assistant",content:[{type:"text",text:("chunk \($i) " + ("k" * 1400))}]}}' > "$SCRATCH/chunk.jsonl"
 : > "$T7"
@@ -307,8 +327,9 @@ for _ in $(seq 1 60); do cat "$SCRATCH/chunk.jsonl" >> "$T7"; done
 ok "big file: > 50 MB" test "$(stat -c %s "$T7")" -gt 50000000
 blk="$(run_claude "$T7" | ctx)"
 ok "big file: block built" has "$blk" "> [prompt] BIG-FILE-PROMPT"
-bms=999999; for _ in 1 2 3; do s0="$(date +%s%N)"; run_claude "$T7" >/dev/null; ms=$(( ($(date +%s%N) - s0) / 1000000 )); (( ms < bms )) && bms="$ms"; done
-ok "big file: best of 3 = ${bms} ms is inside the bound (registered timeout 5 s, limit $(lim 2000) ms)" test "$bms" -lt "$(lim 2000)"
+best_cpu run_claude "$T7"
+ok "big file: it is not waited for (${WAITED} ms), and best of 3 = ${BEST} ms of CPU (registered timeout 5 s, limit $(lim 2000) ms)" \
+  test "$WAITED" -eq 0 -a "$BEST" -lt "$(lim 2000)"
 
 # ---- A1: the block fits every accepted MAX_CHARS (round 3) --------------------------------------------------------
 # The fixed part (header, anchor, pointer) used to be unconditional: a 1500-character anchor with
@@ -363,32 +384,24 @@ $(cl_use tq1 Bash '{"command":"late-bash"}' 2)
 $(cl_result tq1 "LATE-RESULT" 3)
 $(cl_use tq2 Agent '{"prompt":"spawn"}' 4)
 EOF
-bash -c 'sleep 0.3; cat "$1" >> "$2"' _ "$SCRATCH/late.jsonl" "$T8" &
-wpid=$!
-out="$(run_claude "$T8")"; wait "$wpid" 2>/dev/null
-blk="$(ctx <<<"$out")"
+clock_new "$SCRATCH/vt"; export VT_FILE="$T8" VT_ONCE="$SCRATCH/late.jsonl" VT_AT=300   # they land 300 ms after its start
+blk="$(on_clock run_claude "$T8" | ctx)"
 ok "poll: the entries that landed after the hook started are in the block" has "$blk" "tool Bash command=late-bash → ok LATE-RESULT"
 ok "poll: ended on the unmatched Agent call" has "$(lastlog)" "poll_end=signal"
-ok "poll: the bound is 1.5 s" bash -c "ms=\$(tail -n 1 '$LOGF' | sed 's/.*elapsed_ms=//'); [[ \$ms -lt $(lim 1500) ]]"
+ok "poll: the hook waited for them and no longer ($(waited hook) ms)" test "$(waited hook)" -eq 300
 # growing file, no delegation call: the poll ends on its 1.5 s bound (not 3 s)
 T8g="$SCRATCH/t8g.jsonl"
 { cl_user "GROW-PROMPT" 0; cl_text "before" 1; } > "$T8g"
-cat > "$SCRATCH/grow-claude.sh" <<'GEOF'
-#!/usr/bin/env bash
-while :; do printf '{"type":"system","uuid":"g","subtype":"x","timestamp":"2026-09-30T10:00:05.000Z"}\n' >> "$1"; sleep 0.1; done
-GEOF
-chmod +x "$SCRATCH/grow-claude.sh"
-( exec "$SCRATCH/grow-claude.sh" "$T8g" ) &
-gpid=$!
-run_claude "$T8g" >/dev/null
-kill "$gpid" 2>/dev/null; wait "$gpid" 2>/dev/null
+printf '{"type":"system","uuid":"g","subtype":"x","timestamp":"2026-09-30T10:00:05.000Z"}\n' > "$SCRATCH/grow-claude.jsonl"
+clock_new "$SCRATCH/vt"; export VT_FILE="$T8g" VT_EACH="$SCRATCH/grow-claude.jsonl"   # it grows during every wait
+on_clock run_claude "$T8g" >/dev/null
 ok "poll: a growing file with no delegation call ends on the bound" has "$(lastlog)" "poll_end=bound"
-ok "poll: the bound is 1.5 s, not more" bash -c "ms=\$(tail -n 1 '$LOGF' | sed 's/.*elapsed_ms=//'); [[ \$ms -ge 1400 && \$ms -lt $(lim 2300) ]]"
+ok "poll: the bound is 1.5 s, not more ($(waited hook) ms)" test "$(waited hook)" -eq 1500
 # an EARLIER Agent call with its result does not stop the poll: fallback on stable size
 T8b="$SCRATCH/t8b.jsonl"
 { cl_user "P" 0; cl_use tq3 Agent '{"prompt":"old"}' 1; cl_result tq3 "launched" 2; cl_text "x" 3; } > "$T8b"
-s0="$(date +%s%N)"; run_claude "$T8b" >/dev/null; ms=$(( ($(date +%s%N) - s0) / 1000000 ))
-ok "poll: a matched earlier Agent call is not a signal (stable fallback, >= 500 ms)" bash -c "grep -q 'poll_end=stable' <<<\"\$1\" && [[ $ms -ge 500 ]]" _ "$(lastlog)"
+clock_new "$SCRATCH/vt"; on_clock run_claude "$T8b" >/dev/null
+ok "poll: a matched earlier Agent call is not a signal (stable fallback after 500 ms)" bash -c "grep -q 'poll_end=stable' <<<\"\$1\" && [[ $(waited hook) -eq 500 ]]" _ "$(lastlog)"
 
 # ---- fail-open (B9c) -------------------------------------------------------------------
 one_log_line() { # one_log_line <cmd...>; expects exit 0, no stdout, exactly one new log line
@@ -581,38 +594,28 @@ ok "local time: codex entries at 10:00:13Z read 12:00:13 under UTC+2" has "$blk"
 CODEX_TIMEOUT_MS=$(( $(sed -n 's/^# registered-timeout-s: *//p' "$CODEX_HOOK" | head -n 1) * 1000 )); MARGIN_MS=1500
 CODEX_LIMIT_MS="$(lim $(( CODEX_TIMEOUT_MS - MARGIN_MS )))"
 ok "time: the Codex script declares its registered timeout" test "$CODEX_TIMEOUT_MS" -ge 3000
-elapsed_of_last() { tail -n 1 "$LOGF" | sed 's/.*elapsed_ms=//'; }
 # worst quiet case: no spawn call, size stable -> stops after ~500 ms
 R3="$SCRATCH/rollout3.jsonl"
 { cx_start 1 t1; cx_user 2 "QUIET-PROMPT"; cx_asst 3 "quiet"; } > "$R3"
-# (wall time on a shared machine: the best of three runs is the measure)
-best_of_3() { local best=999999 m i; for i in 1 2 3; do "$@" >/dev/null; m="$(elapsed_of_last)"; (( m < best )) && best="$m"; done; echo "$best"; }
-best="$(best_of_3 run_codex "$R3" "$PROJ" t1)"
-ok "time: quiet worst case stops on stable size (best of 3: $best ms)" bash -c "grep -q 'poll_end=stable' <<<\"\$1\" && [[ $best -le $CODEX_LIMIT_MS ]]" _ "$(lastlog)"
+# (what counts against the timeout is what the hook waits for and what it computes)
+best_cpu run_codex "$R3" "$PROJ" t1
+ok "time: quiet worst case stops on stable size ($WAITED ms of waits, $BEST ms of CPU)" bash -c "grep -q 'poll_end=stable' <<<\"\$1\" && [[ $WAITED -eq 500 && $(( WAITED + BEST )) -le $CODEX_LIMIT_MS ]]" _ "$(lastlog)"
 # worst busy case: the rollout keeps growing without a spawn call -> the 1 s bound
 R4="$SCRATCH/rollout4.jsonl"
 cp "$R3" "$R4"
-cat > "$SCRATCH/grower.sh" <<'EOF'
-#!/usr/bin/env bash
-# appends one record every 100 ms until signalled
-while :; do printf '{"timestamp":"2026-09-30T10:00:00.000Z","type":"event_msg","payload":{"type":"exec_command_output_delta","chunk":"x"}}\n' >> "$1"; sleep 0.1; done
-EOF
-chmod +x "$SCRATCH/grower.sh"
-( exec "$SCRATCH/grower.sh" "$R4" ) &
-gpid=$!
-ms="$(best_of_3 run_codex "$R4" "$PROJ" t1)"
-kill "$gpid" 2>/dev/null; wait "$gpid" 2>/dev/null
-ok "time: busy worst case ends at the 1 s bound (best of 3: $ms ms) with 1.5 s of margin under the 3 s timeout" bash -c "grep -q 'poll_end=bound' <<<\"\$1\" && [[ $ms -le $CODEX_LIMIT_MS ]]" _ "$(lastlog)"
+printf '{"timestamp":"2026-09-30T10:00:00.000Z","type":"event_msg","payload":{"type":"exec_command_output_delta","chunk":"x"}}\n' > "$SCRATCH/grow-codex.jsonl"
+EACH="$SCRATCH/grow-codex.jsonl" GROWS="$R4" best_cpu run_codex "$R4" "$PROJ" t1
+ok "time: busy worst case ends at the 1 s bound ($WAITED ms of waits, $BEST ms of CPU) with 1.5 s of margin under the 3 s timeout" bash -c "grep -q 'poll_end=bound' <<<\"\$1\" && [[ $WAITED -eq 1000 && $(( WAITED + BEST )) -le $CODEX_LIMIT_MS ]]" _ "$(lastlog)"
 # signal case is fast
-ms="$(best_of_3 run_codex "$R1" "$PROJ" t1)"
-ok "time: an unmatched spawn call ends the poll at once (best of 3: $ms ms, limit $(lim 800) ms)" test "$ms" -lt "$(lim 800)"
+best_cpu run_codex "$R1" "$PROJ" t1
+ok "time: an unmatched spawn call ends the poll at once ($WAITED ms of waits, $BEST ms of CPU, limit $(lim 800) ms)" test "$WAITED" -eq 0 -a "$BEST" -lt "$(lim 800)"
 # big rollout
 R5="$SCRATCH/rollout5.jsonl"
 jq -nc --argjson n 700 'range($n) as $i | {timestamp:"2026-09-30T10:04:00.000Z",type:"response_item",payload:{type:"message",role:"assistant",content:[{type:"output_text",text:("chunk \($i) " + ("k" * 1400))}]}}' > "$SCRATCH/cchunk.jsonl"
 : > "$R5"; for _ in $(seq 1 60); do cat "$SCRATCH/cchunk.jsonl" >> "$R5"; done
 { cx_start 40 tb; cx_user 41 "BIG-CODEX-PROMPT"; cx_call 42 spawn_agent '{"message":"x"}' cb; } >> "$R5"
-ms="$(best_of_3 run_codex "$R5" "$PROJ" tb)"
-ok "time: a >50 MB rollout stays inside the bound (best of 3: $ms ms, limit $CODEX_LIMIT_MS ms)" test "$ms" -le "$CODEX_LIMIT_MS"
+best_cpu run_codex "$R5" "$PROJ" tb
+ok "time: a >50 MB rollout stays inside the bound ($WAITED ms of waits, $BEST ms of CPU, limit $CODEX_LIMIT_MS ms)" test $(( WAITED + BEST )) -le "$CODEX_LIMIT_MS"
 ok "time: elapsed is logged" has "$(lastlog)" "elapsed_ms="
 
 # ---- parity: bash Claude, bash Codex and the plugin build the same block structure ---------------

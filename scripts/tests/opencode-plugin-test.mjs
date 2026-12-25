@@ -89,15 +89,25 @@ function freshOutput() {
   check(out.parts.length === 0, "whitespace-only injector output must not inject");
 }
 
-// --- hang: the JS race must unblock the hook within deadline+2s ----------------
+// --- hang: the JS race must unblock the hook at deadline+2s ---------------------
+// The injector never ends, so only the plugin's own timer can release the hook. The timers are
+// recorded and fired by the test: what is checked is the delay the plugin asks for, not the time
+// this host takes.
 {
   process.env.MEMOIRE_INJECT_WRAPPER_TIMEOUT = "1";
   const hook = await makeHook(hang);
-  const started = Date.now();
+  const realSetTimeout = globalThis.setTimeout;
+  const timers = [];
+  globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return { unref() {} }; };
   const out = freshOutput();
-  await hook({ sessionID: "ses_hang", messageID: "msg_1" }, out);
-  const elapsed = Date.now() - started;
-  check(elapsed < 5000, `hung injector must unblock within deadline+2s (took ${elapsed}ms)`);
+  let released = false;
+  const done = hook({ sessionID: "ses_hang", messageID: "msg_1" }, out).then(() => { released = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  globalThis.setTimeout = realSetTimeout;
+  check(timers.length === 1 && timers[0].ms === 3000, `hung injector: one timer at deadline+2s (asked for ${timers.map((t) => t.ms)} ms)`);
+  check(!released, "hung injector: the hook waits until its timer fires");
+  for (const t of timers) t.fn();
+  if (timers.length) await done;
   check(out.parts.length === 0, "hung injector must not inject");
   delete process.env.MEMOIRE_INJECT_WRAPPER_TIMEOUT;
 }
@@ -212,17 +222,18 @@ function freshOutput() {
     return (await MemoirePlugin({ $: realShell, directory: tmp }))["chat.message"];
   };
 
-  // Token = FIFO without a writer: a read would block until the 5s deadline.
+  // Token = FIFO whose writer is blocked until somebody opens it to read, and then leaves a mark.
   spawnSync("mkfifo", [path.join(home, "token")]);
+  const tokenRead = path.join(tmp, "token-was-read");
+  const writer = spawn("bash", ["-c", 'echo tok > "$1" && : > "$2"', "_", path.join(home, "token"), tokenRead], { stdio: "ignore" });
   setEnv({});
   let hook = await realHook();
   let out = freshOutput();
-  let t0 = Date.now();
   await hook({ sessionID: "ses_off", messageID: "msg_1" }, out);
   check(out.parts.filter((x) => x.id.startsWith("prt_memoire_")).length === 0, "default (MEMOIRE_INJECT unset): no prt_memoire_ part");
   check(out.parts.length === 0, "default: nothing pushed at all");
   check(fs.readFileSync(log, "utf8") === "", "default: curl must not be called");
-  check(Date.now() - t0 < 4000, "default: the injector must not wait on the token");
+  check(writer.exitCode === null && !fs.existsSync(tokenRead), "default: the injector must not read the token");
   check(lastErr === "", `default: the injector prints nothing on stderr: ${lastErr}`);
 
   setEnv({ MEMOIRE_INJECT: "off" });
@@ -233,6 +244,7 @@ function freshOutput() {
   check(fs.readFileSync(log, "utf8") === "", "MEMOIRE_INJECT=off: curl must not be called");
   check(lastErr === "", `MEMOIRE_INJECT=off: the injector prints nothing on stderr: ${lastErr}`);
 
+  writer.kill("SIGKILL");
   fs.rmSync(path.join(home, "token"));
   fs.writeFileSync(path.join(home, "token"), "tok\n");
   setEnv({ MEMOIRE_INJECT: "on" });
