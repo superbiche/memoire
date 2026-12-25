@@ -125,10 +125,12 @@ The opt-in exists for exactly the clients that read derived rows on purpose. The
 embedded review interface sends it on every call. The session-start injector sends
 it on its two content reads. Everything else, including the MCP server, does not.
 
-Responses to project-filtered reads may carry `identity_alerts` — advisory lines
-about conflicting project roots — which the MCP tools prepend to their output. A
-scratch copy of a repository (a temporary or cache directory, or a worktree
-directory whose project comes from its `.memoire` file) raises none.
+Responses to project-filtered reads carry `identity_alerts` when project roots
+conflict: advisory lines, newest first, and every active one. The MCP tools put
+the answer first and after it the count, the newest three and, when there are
+more, the read that returns them all. A scratch copy of a repository (a
+temporary or cache directory, or a worktree directory whose project comes from
+its `.memoire` file) raises none.
 
 ### Writing
 

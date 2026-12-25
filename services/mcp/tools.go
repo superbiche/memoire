@@ -155,7 +155,7 @@ func compactRead(ctx context.Context, c *apiClient, request mcp.CallToolRequest,
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return mcp.NewToolResultText(withIdentityAlerts(resp.IdentityAlerts, compactLines(resp.Hits)+note)), nil
+	return mcp.NewToolResultText(withIdentityAlerts(request.GetString("project", ""), resp.IdentityAlerts, compactLines(resp.Hits)+note)), nil
 }
 
 // readOwnGroups runs a read. When the caller named no project and did not ask
@@ -301,6 +301,6 @@ func handleContext(c *apiClient) toolHandler {
 		if strings.TrimSpace(text) == "" {
 			text = compactLines(resp.Hits)
 		}
-		return mcp.NewToolResultText(withIdentityAlerts(resp.IdentityAlerts, text+note)), nil
+		return mcp.NewToolResultText(withIdentityAlerts(request.GetString("project", ""), resp.IdentityAlerts, text+note)), nil
 	}
 }

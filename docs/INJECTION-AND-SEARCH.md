@@ -89,7 +89,9 @@ The blocks, in emission order, each with the condition that raises it:
 - `# [memoire] review backlog — <project>` — unreviewed derivation output,
   summed client-side over `GET /v1/sessions`; it names work, never nags (D192).
 - `# [memoire] IDENTITY ALERT — surface this to the operator` — the server
-  attached identity-conflict lines to the project-filtered timeline read.
+  attached identity-conflict lines to the project-filtered timeline read. The
+  newest three print; with more, the header counts them and names the read that
+  returns them all.
 - `# [memoire] recent context — <project> (last N semantic observations; ~ =
   unreviewed: proposed or lapsed)` — the KNOWLEDGE block.
 - `# [memoire] operating notes — <project> (N elevated observations;
