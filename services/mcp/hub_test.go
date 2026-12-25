@@ -40,9 +40,9 @@ func apiStub(t *testing.T, status int) (*httptest.Server, *[]string) {
 	return srv, &calls
 }
 
-// clientHome is the home of a machine that forwards to forwardURL: the
+// hubClientHome is the home of a machine that forwards to forwardURL: the
 // forwarder's status and token beside the local token. "" leaves a part out.
-func clientHome(t *testing.T, forwardURL, forwardToken string) string {
+func hubClientHome(t *testing.T, forwardURL, forwardToken string) string {
 	t.Helper()
 	home := t.TempDir()
 	files := map[string]string{"token": "local-token\n"}
@@ -74,7 +74,7 @@ func read(c *apiClient) error {
 func TestHubFallbackWhenLocalRefuses(t *testing.T) {
 	for _, suffix := range []string{"/v1", "/v1/", ""} {
 		hub, calls := apiStub(t, http.StatusOK)
-		c := defaultClient(closedAddr(t), clientHome(t, hub.URL+suffix, "hub-token"))
+		c := defaultClient(closedAddr(t), hubClientHome(t, hub.URL+suffix, "hub-token"))
 		if err := read(c); err != nil {
 			t.Fatalf("forward_url ending in %q: the read must reach the hub: %v", suffix, err)
 		}
@@ -94,7 +94,7 @@ func TestHubFallbackNeverAfterAnAnswer(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusInternalServerError} {
 		hub, hubCalls := apiStub(t, http.StatusOK)
 		local, localCalls := apiStub(t, status)
-		c := defaultClient(strings.TrimPrefix(local.URL, "http://"), clientHome(t, hub.URL+"/v1", "hub-token"))
+		c := defaultClient(strings.TrimPrefix(local.URL, "http://"), hubClientHome(t, hub.URL+"/v1", "hub-token"))
 		if err := read(c); (err == nil) != (status == http.StatusOK) {
 			t.Errorf("local status %d: got error %v", status, err)
 		}
@@ -115,7 +115,7 @@ func TestHubFallbackNeverOnATimeout(t *testing.T) {
 	}
 	defer silent.Close()
 	hub, hubCalls := apiStub(t, http.StatusOK)
-	c := defaultClient(silent.Addr().String(), clientHome(t, hub.URL+"/v1", "hub-token"))
+	c := defaultClient(silent.Addr().String(), hubClientHome(t, hub.URL+"/v1", "hub-token"))
 	c.http.Timeout = 200 * time.Millisecond
 	if err := read(c); err == nil {
 		t.Error("a silent local server must fail the call")
@@ -128,7 +128,7 @@ func TestHubFallbackNeverOnATimeout(t *testing.T) {
 // The local token never leaves for the hub, even when the hub's own is absent.
 func TestHubFallbackNeverSendsTheLocalToken(t *testing.T) {
 	hub, hubCalls := apiStub(t, http.StatusOK)
-	home := clientHome(t, hub.URL+"/v1", "")
+	home := hubClientHome(t, hub.URL+"/v1", "")
 	err := read(defaultClient(closedAddr(t), home))
 	if err == nil {
 		t.Fatal("a call without the hub's token must fail")
@@ -146,7 +146,7 @@ func TestHubFallbackNeverSendsTheLocalToken(t *testing.T) {
 func TestHubFallbackNeedsAUsableAddress(t *testing.T) {
 	for _, forwardURL := range []string{"", "hub:37778/v1", "file:///v1", "/v1"} {
 		addr := closedAddr(t)
-		err := read(defaultClient(addr, clientHome(t, forwardURL, "hub-token")))
+		err := read(defaultClient(addr, hubClientHome(t, forwardURL, "hub-token")))
 		if err == nil || !strings.Contains(err.Error(), addr) {
 			t.Errorf("forward_url %q: want the refusal of the local address, got %v", forwardURL, err)
 		}
@@ -157,7 +157,7 @@ func TestHubFallbackNeedsAUsableAddress(t *testing.T) {
 func TestHubFallbackReturnsToLocal(t *testing.T) {
 	hub, hubCalls := apiStub(t, http.StatusOK)
 	addr := closedAddr(t)
-	c := defaultClient(addr, clientHome(t, hub.URL+"/v1", "hub-token"))
+	c := defaultClient(addr, hubClientHome(t, hub.URL+"/v1", "hub-token"))
 	if err := read(c); err != nil {
 		t.Fatal(err)
 	}
