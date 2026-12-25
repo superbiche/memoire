@@ -630,8 +630,8 @@ overlap threshold only because ranking is involved there.
 
 Honesty note: `tests/foreign/codex-read-smoke.md` and `qwen-read-smoke.md` are
 runbooks a session executes by hand, not CI-executed scripts. Whether the claim
-earns a mechanical nightly smoke is an open question of record in
-`KICKOFF-PREP.md`; until it is answered, this guarantee rests on manual runs.
+earns a mechanical nightly smoke is an open question; until it is answered,
+this guarantee rests on manual runs.
 
 ## What this contract does not own
 

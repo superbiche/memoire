@@ -212,6 +212,7 @@ grep -q "\"unit\": *\"$UNIT1\"" "$JOURNAL" || fail "the ask does not name its un
 grep -q '"mode": *"background"' "$JOURNAL" || fail "background label not recorded"
 payload_of "$UNIT1" && fail "the payload file outlived its unit"
 grep -qx -- '--fork-session' "$HOME_DIR/fake-argv" || fail "fork not called with --fork-session"
+grep -qx -- '--strict-mcp-config' "$HOME_DIR/fake-argv" || fail "fork opens the configured MCP servers"
 grep -A1 -x -- '--resume' "$HOME_DIR/fake-argv" | grep -qx "$SID" || fail "fork not resumed on the session id"
 grep -A1 -x -- '--model' "$HOME_DIR/fake-argv" | grep -qx 'claude-opus-5-5' || fail "fork model not taken from the transcript"
 FORK_ID="$(grep -A1 -x -- '--session-id' "$HOME_DIR/fake-argv" | tail -1)"

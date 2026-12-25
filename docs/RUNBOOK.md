@@ -1450,8 +1450,9 @@ idempotent (a second pass changes nothing). Postgres differences:
 - The redaction key is the hub's own (`/data/redaction-key` on the custody
   PVC), so markers correlate with the hub's write path. The tool refuses to
   run if the key file is absent; it never mints one.
-- Physical retention: rewritten values follow the same age-out as a purge
-  (heap until autovacuum, PITR backups until their retention passes). Rotation of any leaked credential remains mandatory.
+- Physical retention: the old values stay in the same backups and dumps as
+  purged rows, for as long (see "How long purged data stays recoverable" under
+  the Postgres hub purge). Rotation of any leaked credential remains mandatory.
 
 Procedure (`kubectl -n memoire`; an ops image that contains this
 `memoire-redact-derived` build — rebuild and repin `OPS_IMAGE` first):
@@ -1661,19 +1662,17 @@ quarantine as on SQLite. Postgres differences:
   `triage_suggestions_deleted`, `embeddings_deleted`). FTS is the
   generated `text_tsv` column, gone with the row.
 - No `VACUUM`: the report says `vacuumed:false` with
-  `vacuum_skipped_reason`. Dead tuples stay in the heap until autovacuum,
-  and in the PITR object store (`s3://memoire-pitr/`, 30-day retention)
-  until the base backups and WAL that predate the purge age out. (The
-  logical DR cluster `memoire-pg-dr` was decommissioned on 2026-10-28,
-  operator ruling a21; there is no second cluster to check.) Never run `VACUUM FULL` without
-  a separate decision (it takes an ACCESS EXCLUSIVE lock).
+  `vacuum_skipped_reason`. Dead tuples stay in the heap until Postgres reuses
+  their space, and a purge of a few rows may not trigger autovacuum for a long
+  time. Never run `VACUUM FULL` without a separate decision (it takes an
+  ACCESS EXCLUSIVE lock). (The logical DR cluster `memoire-pg-dr` was
+  decommissioned on 2026-10-28, operator ruling a21; there is no second
+  cluster to check.)
 - Physical retention after a purge is AGE-OUT, not pruning (operator ruling
-  2026-10-07, Fibery #616 decision 5): the purged bytes remain recoverable
-  from PITR until `purge date + retention`
-  — read the live retention from the cluster spec (`kubectl -n memoire get
-  cluster memoire-pg -o jsonpath='{.spec.backup.retentionPolicy}'`, 30d at
-  the time of writing) and note the retention-clear date next to the purge
-  report. Do not expire backups or WAL to shorten it: a leaked credential is
+  2026-10-07, Fibery #616 decision 5). Backups and database dumps keep the
+  purged bytes until they age out: see "How long purged data stays
+  recoverable" below, and note the dates next to the purge report. Do not
+  expire backups, WAL or dumps to shorten them: a leaked credential is
   remedied by ROTATION (mandatory, before or with the purge), the purge only
   removes it from durable memory and agent reads. The same applies to a
   host's SQLite store: `VACUUM` frees the file, earlier snapshots or backups
@@ -1780,6 +1779,70 @@ PVC or destroy it to complete destruction.
 Snapshot mirrors pushed before the purge still hold the matched `raw/`
 files; the generation bump flags them as predating the purge
 (`docs/MIRROR-PROTOCOL.md`).
+
+#### How long purged data stays recoverable
+
+The deployment makes these copies (manifests and host scripts in the infra
+repository, under `homelabs/hl3`), not Memoire. The values were read on
+2026-12-25; read them again before you write a date.
+
+```sh
+kubectl -n memoire get objectstores.barmancloud.cnpg.io memoire-pitr \
+  -o jsonpath='{.spec.retentionPolicy}{"\n"}'                        # 7d
+kubectl -n longhorn-system get recurringjobs.longhorn.io daily-backup \
+  -o jsonpath='{.spec.retain}{"\n"}'                                 # 14
+kubectl -n memoire get cronjob memoire-pg-dump \
+  -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[0].args[0]}' \
+  | grep -o 'KEEP_[A-Z]*=[0-9]*'              # DAILY=0 WEEKLY=4 MONTHLY=3
+```
+
+For a purge on day `P`, the last copy made before the purge is gone:
+
+| Copy | Gone by |
+|---|---|
+| Database PITR: weekly base backups and WAL in `s3://memoire-pitr/` | `P` + 14 days (the 7-day window also keeps the base backup taken before it) |
+| Daily volume backups of the database and custody volumes (14 kept) | `P` + 14 days |
+| Off-site mirrors of the two rows above | the next completed off-site run |
+| Weekly `pg_dump` (Sunday 02:05; 4 weekly and 3 monthly kept), on the hub host and its mirror host | the first Sunday of month `M` + 2, `M` being the month of the first dump after `P`: 36 to 70 days |
+| The same dumps on the two off-site remotes | that Sunday + 35 days (the weekly prune moves them aside, then deletes them after 30 days) |
+| Storage Box snapshots (one of the two remotes; they cover the whole box) | each off-site date above + the time the box keeps a snapshot (set in the provider console, not recorded in git) |
+
+The dump dates to write next to the purge report:
+
+```sh
+P=$(date +%F)   # or the day of the purge
+next=$(date -d "$P +$(( 7 - $(date -d "$P" +%u) % 7 )) days" +%F)   # first dump after it
+m=$(date -d "${next:0:7}-01 +2 months" +%Y-%m)
+gone=$(date -d "$m-01 +$(( (7 - $(date -d "$m-01" +%u)) % 7 )) days" +%F)
+echo "local dumps gone $gone, off-site $(date -d "$gone +35 days" +%F)"
+```
+
+Every date assumes the backup, dump and prune jobs keep running: a job that
+stops also stops deleting.
+
+These have no date:
+
+- A Longhorn snapshot made by hand on either volume keeps everything it saw
+  until someone deletes it. List them; any name that does not start with
+  `daily-ba-` was made by hand. Record the ones older than the purge next to
+  the report.
+
+  ```sh
+  for pvc in "$(kubectl -n memoire get cluster memoire-pg -o jsonpath='{.status.currentPrimary}')" memoire-home-lh; do
+    kubectl -n longhorn-system get snapshots.longhorn.io \
+      -l "longhornvolume=$(kubectl -n memoire get pvc "$pvc" -o jsonpath='{.spec.volumeName}')" \
+      -o custom-columns=NAME:.metadata.name,CREATED:.status.creationTime
+  done
+  ```
+
+- The quarantine archive on the custody volume, encrypted to the quarantine
+  identity, until it is removed (and it rides the volume backups above).
+- Base backups and volume backups taken **after** `P` copy the data files as
+  they are. Until Postgres reuses the space of the deleted rows, they still
+  hold those bytes. A `pg_dump` does not: it reads live rows only.
+- The custody `raw/` archives pushed to mirrors before the purge stay readable
+  while the snapshot key exists: `docs/MIRROR-PROTOCOL.md` rule 5 destroys the
+  key, and rule 7 has the purge record say whether that was done.
 
 ## Read telemetry (L0009 A1)
 

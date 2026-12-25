@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -53,6 +54,13 @@ sys.exit(int(os.environ.get('RC','0')))
                         MEMOIRE_ACPX_ARCHIVE_DIR=str(self.archive),
                         MEMOIRE_CAPTURE_ACPX_BIN=str(self.adapter),CALLS=str(self.work/'calls'),
                         MEMOIRE_CAPTURE_ACPX='on')
+        # The scripts start `python3` under this fake HOME, where a version
+        # manager's shim cannot read its config and warns on stderr: give them
+        # the interpreter that runs this test.
+        bindir=self.work/'interpreter';bindir.mkdir()
+        python = bindir / "python3"
+        python.symlink_to(sys.executable)
+        self.env['PATH']=str(bindir)+':'+self.env['PATH']
 
     def tearDown(self):
         self.temp.cleanup()

@@ -1,7 +1,7 @@
 # Slice 5 groundwork — CNPG translation + standing-shadow rehearsal loop
 
 Status: DESIGN DRAFT (slice-5 groundwork branch). Plan of record:
-docs/HL3-CNPG-MIGRATION-HANDOFF-2026-07-19.md §Sequencing 5 + D152
+sequencing step 5 of the maintainers' CNPG migration handoff (2026-07-19) and D152
 (standing-shadow adopted; NVMe before shadow cluster; band rejected).
 Groundwork = everything that needs neither the NVMe nor the afternoon:
 DDL translation, replay harness, parity/diff harness, local Podman loop.
