@@ -14,7 +14,7 @@ and deleted here). Steps, each journaled under $MEMOIRE_HOME/hooks/attrib/<sessi
      cycle, or two Stop deliveries racing, find the claim taken and skip;
   3. ask the question in a fork of the session, headless, same model, no tools:
      `claude -p --resume <sid> --fork-session --session-id <fork id> --model <m> --tools ""
-     --output-format json`, the fork id chosen HERE and registered before launch, the
+     --strict-mcp-config --output-format json`, the fork id chosen HERE and registered before launch, the
      harness env and any Anthropic token stripped, MEMOIRE_ATTRIB_FORK=1 set so the fork's
      own hooks stay silent;
   4. dispose of the fork's transcript, on success AND on failure (the transcript ingest
@@ -295,7 +295,10 @@ def run_fork(session_id, fork_sid, model, cwd):
     cmd = [CLAUDE_BIN, "-p", "--resume", session_id, "--fork-session", "--session-id", fork_sid]
     if model:
         cmd += ["--model", model]
-    cmd += ["--tools", "", "--output-format", "json", QUESTION]
+    # The fork uses no tool, so it opens no MCP server: `--tools ""` covers built-in
+    # tools only, and the unit holds no credential for the configured servers, which
+    # would be started with the literal `${...}` placeholders as their keys.
+    cmd += ["--tools", "", "--strict-mcp-config", "--output-format", "json", QUESTION]
     t0 = time.monotonic()
     try:
         try:
