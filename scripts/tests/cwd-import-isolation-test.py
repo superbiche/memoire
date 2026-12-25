@@ -303,15 +303,29 @@ class Isolation(unittest.TestCase):
         return path
 
     def test_the_decoys_are_live(self):
-        """Positive control: without -I each exposure does load a decoy."""
+        """Positive control: without -I each exposure does load a decoy.
+
+        Only a module that is a .py file can stand here. An extension module
+        such as fcntl is a shared library on one host and compiled into the
+        interpreter on another, where no directory is searched for it; os and
+        site are frozen everywhere. The first check refuses all of them on any
+        host, so the control cannot pass here and fail on the next one.
+        """
+        controls = ("secrets", "json")
+        origins = subprocess.run(
+            ["python3", "-I", "-c", "import importlib.util as u, sys\n"
+             "for name in sys.argv[1:]: print(u.find_spec(name).origin)", *controls],
+            text=True, capture_output=True, timeout=30, check=True).stdout.splitlines()
+        for name, origin in zip(controls, origins, strict=True):
+            self.assertRegex(origin, r"\.py\Z", f"{name} is no .py file: a decoy does not shadow it on every host")
         for pythonpath, argv, expected in (
-                (None, ["python3", "-c", "import secrets"], "secrets"),
-                (None, ["python3", "-"], "fcntl"),
+                (None, ["python3", "-c", f"import {controls[0]}"], controls[0]),
+                (None, ["python3", "-"], controls[1]),
                 (".", ["python3", str(BENCH / "shim.py"), "--help"], "sitecustomize"),
                 (":/nonexistent", ["python3", str(BENCH / "shim.py"), "--help"], "sitecustomize")):
             with self.subTest(PYTHONPATH=pythonpath, argv=argv):
                 self.scratch(pythonpath)
-                subprocess.run(argv, cwd=self.cwd, env=self.env, input="import fcntl\n", text=True,
+                subprocess.run(argv, cwd=self.cwd, env=self.env, input=f"import {controls[1]}\n", text=True,
                                capture_output=True, timeout=30)
                 self.assertIn(expected, self.ran())
 
