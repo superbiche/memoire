@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,14 @@ const memoryRule = " Memoire is a dated capture log: its hits are raw records of
 
 const memoryFetchBodies = " Fetch the full body of every hit you rely on with memoire_get_observations."
 
+// includeOwnReadsHelp describes the opt-in to the captures of Memoire's own
+// reads, which the API leaves out: a search echoes what it found, so its
+// capture matches the next one (Fibery #3097).
+const includeOwnReadsHelp = "Also serve the captures of earlier Memoire reads (searches and their results), left out by default"
+
+// allProjectsHelp describes the read across client groups (groups.go).
+const allProjectsHelp = "Also serve hits of other clients' projects. Without a project, they are left out by default and the result says how many"
+
 // L0010 R1 = A: the tools are a dated recent raw lookup. They serve raw
 // capture projections only — the API serves them by default, so no
 // include_derived is sent — never ask for derived observations (no
@@ -38,9 +47,11 @@ func registerTools(s *server.MCPServer, c *apiClient) {
 		mcp.NewTool("memoire_search",
 			mcp.WithDescription("Full-text search over recent raw Memoire captures — prompts, tool calls, tool output, ids. Returns compact hits — enough to judge relevance in one trip; fetch full bodies with memoire_get_observations. One line per hit: `[id] kind~ YYYY-MM-DD project provenance/review_state[!]: snippet`. A raw capture renders as `raw` with `observed/accepted`; the date is when the event occurred."+memoryRule+memoryFetchBodies),
 			mcp.WithString("q", mcp.Required(), mcp.Description("FTS5 query (words, phrases, OR, NEAR)")),
-			mcp.WithString("project", mcp.Description("Limit to one project (e.g. 'liaison')")),
+			mcp.WithString("project", mcp.Description("Limit to one project (e.g. 'liaison'), any client's included")),
 			mcp.WithNumber("days", mcp.Description("Look back this many days by occurred time; default 30, 0 lifts the bound")),
 			mcp.WithNumber("limit", mcp.Description("Max hits, default 20")),
+			mcp.WithBoolean("all_projects", mcp.Description(allProjectsHelp)),
+			mcp.WithBoolean("include_memoire_reads", mcp.Description(includeOwnReadsHelp)),
 		),
 		handleSearch(c),
 	)
@@ -48,9 +59,11 @@ func registerTools(s *server.MCPServer, c *apiClient) {
 	s.AddTool(
 		mcp.NewTool("memoire_timeline",
 			mcp.WithDescription("Most recent raw Memoire captures, newest first (no query needed), bounded to the last `days` days by occurred time (default 30; 0 lifts the bound). Same compact hit format as memoire_search: `[id] kind~ YYYY-MM-DD project provenance/review_state[!]: snippet`."+memoryRule+memoryFetchBodies),
-			mcp.WithString("project", mcp.Description("Limit to one project")),
+			mcp.WithString("project", mcp.Description("Limit to one project, any client's included")),
 			mcp.WithNumber("days", mcp.Description("Look back this many days by occurred time; default 30, 0 lifts the bound")),
 			mcp.WithNumber("limit", mcp.Description("Max hits, default 15")),
+			mcp.WithBoolean("all_projects", mcp.Description(allProjectsHelp)),
+			mcp.WithBoolean("include_memoire_reads", mcp.Description(includeOwnReadsHelp)),
 		),
 		handleTimeline(c),
 	)
@@ -67,9 +80,11 @@ func registerTools(s *server.MCPServer, c *apiClient) {
 		mcp.NewTool("memoire_context",
 			mcp.WithDescription("Prompt-ready context block for a topic: searches recent raw Memoire captures and returns a pre-formatted text block suitable for direct inclusion in a prompt. Bounded to the last `days` days by occurred time (default 30; 0 lifts the bound)."+memoryRule+memoryFetchBodies),
 			mcp.WithString("q", mcp.Required(), mcp.Description("Topic query (FTS5)")),
-			mcp.WithString("project", mcp.Description("Limit to one project")),
+			mcp.WithString("project", mcp.Description("Limit to one project, any client's included")),
 			mcp.WithNumber("days", mcp.Description("Look back this many days by occurred time; default 30, 0 lifts the bound")),
 			mcp.WithNumber("limit", mcp.Description("Max observations, default 10")),
+			mcp.WithBoolean("all_projects", mcp.Description(allProjectsHelp)),
+			mcp.WithBoolean("include_memoire_reads", mcp.Description(includeOwnReadsHelp)),
 		),
 		handleContext(c),
 	)
@@ -85,6 +100,9 @@ func readFilterParams(request mcp.CallToolRequest, defaultLimit int) url.Values 
 	intParam(params, "limit", request.GetInt("limit", defaultLimit))
 	if after := occurredAfter(request); after > 0 {
 		params.Set("occurred_after", strconv.FormatInt(after, 10))
+	}
+	if request.GetBool("include_memoire_reads", false) {
+		params.Set("include_memoire_reads", "true")
 	}
 	return params
 }
@@ -117,23 +135,69 @@ func handleSearch(c *apiClient) toolHandler {
 		}
 		params := readFilterParams(request, 20)
 		params.Set("q", q)
-		var resp hitsResponse
-		if err := c.get("/v1/search", params, &resp); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return mcp.NewToolResultText(withIdentityAlerts(resp.IdentityAlerts, compactLines(resp.Hits))), nil
+		return compactRead(ctx, c, request, "/v1/search", params)
 	}
 }
 
 func handleTimeline(c *apiClient) toolHandler {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		params := readFilterParams(request, 15)
-		var resp hitsResponse
-		if err := c.get("/v1/timeline", params, &resp); err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return mcp.NewToolResultText(withIdentityAlerts(resp.IdentityAlerts, compactLines(resp.Hits))), nil
+		return compactRead(ctx, c, request, "/v1/timeline", readFilterParams(request, 15))
 	}
+}
+
+// compactRead serves a search or a timeline as compact lines.
+func compactRead(ctx context.Context, c *apiClient, request mcp.CallToolRequest, path string, params url.Values) (*mcp.CallToolResult, error) {
+	resp, note, err := readOwnGroups(ctx, request, func(exclude []string) (hitsResponse, error) {
+		var resp hitsResponse
+		params["exclude_project"] = exclude
+		return resp, c.get(path, params, &resp)
+	})
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	return mcp.NewToolResultText(withIdentityAlerts(resp.IdentityAlerts, compactLines(resp.Hits)+note)), nil
+}
+
+// readOwnGroups runs a read. When the caller named no project and did not ask
+// for all of them, hits of client groups the session is not part of are left
+// out: the read runs again without those projects, so that its limit counts
+// what is served, and the note says how many hits were left out and how to get
+// them. An API that does not know exclude_project yet answers the same thing
+// twice; what it still serves of those projects is dropped here.
+func readOwnGroups(ctx context.Context, request mcp.CallToolRequest, read func(exclude []string) (hitsResponse, error)) (hitsResponse, string, error) {
+	resp, err := read(nil)
+	if err != nil || len(resp.Hits) == 0 || request.GetString("project", "") != "" || request.GetBool("all_projects", false) {
+		return resp, "", err
+	}
+	groups, err := loadClientGroups()
+	if err != nil {
+		own, total := resolveSession(ctx).project, len(resp.Hits)
+		resp.Hits = slices.DeleteFunc(resp.Hits, func(h searchHit) bool { return h.Project != own })
+		resp.Context = "" // written by the API from the hits it served
+		return resp, fmt.Sprintf("\n\n(The project registry cannot be read, so only project %q is served; %d of the first %d hits were left out: %v. To read them: all_projects=true, or project=<key> for one project.)", own, total-len(resp.Hits), total, err), nil
+	}
+	if len(groups) == 0 {
+		return resp, "", nil
+	}
+	foreign := foreignTo(groups, resolveSession(ctx))
+	isForeign := func(h searchHit) bool { return foreign.has(h.Project) }
+	total, left := len(resp.Hits), 0
+	for _, h := range resp.Hits {
+		if isForeign(h) {
+			left++
+		}
+	}
+	if left == 0 {
+		return resp, "", nil
+	}
+	if resp, err = read(foreign.exclusions()); err != nil {
+		return resp, "", err
+	}
+	if slices.ContainsFunc(resp.Hits, isForeign) {
+		resp.Hits = slices.DeleteFunc(resp.Hits, isForeign)
+		resp.Context = "" // written by the API from the hits it served
+	}
+	return resp, fmt.Sprintf("\n\n(%d of the first %d hits belong to other clients' projects and were left out. To read them: all_projects=true, or project=<key> for one project.)", left, total), nil
 }
 
 type observationRecord struct {
@@ -220,16 +284,23 @@ func handleContext(c *apiClient) toolHandler {
 		if p := request.GetString("project", ""); p != "" {
 			body["project"] = p
 		}
-		var resp struct {
-			Context        string   `json:"context"`
-			IdentityAlerts []string `json:"identity_alerts,omitempty"`
+		if request.GetBool("include_memoire_reads", false) {
+			body["include_memoire_reads"] = true
 		}
-		if err := c.post("/v1/context", body, &resp); err != nil {
+		resp, note, err := readOwnGroups(ctx, request, func(exclude []string) (hitsResponse, error) {
+			var resp hitsResponse
+			if len(exclude) > 0 {
+				body["exclude_projects"] = exclude
+			}
+			return resp, c.post("/v1/context", body, &resp)
+		})
+		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if strings.TrimSpace(resp.Context) == "" {
-			return mcp.NewToolResultText(withIdentityAlerts(resp.IdentityAlerts, "no observations matched")), nil
+		text := resp.Context
+		if strings.TrimSpace(text) == "" {
+			text = compactLines(resp.Hits)
 		}
-		return mcp.NewToolResultText(withIdentityAlerts(resp.IdentityAlerts, resp.Context)), nil
+		return mcp.NewToolResultText(withIdentityAlerts(resp.IdentityAlerts, text+note)), nil
 	}
 }

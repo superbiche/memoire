@@ -178,7 +178,9 @@ It reads the bearer token from `$MEMOIRE_HOME/token` (or `MEMOIRE_TOKEN_FILE`) o
 the first tool call. It exposes four read-only tools: `memoire_search`,
 `memoire_timeline`, `memoire_context` and `memoire_get_observations`. The first
 three take a `days` look-back (default 30; `0` lifts the bound), a `project`
-filter and a `limit`. Every hit is dated. Their descriptions tell an agent
+filter, a `limit`, and `include_memoire_reads` for the captures of earlier Memoire
+reads, which are left out by default. `all_projects` matters only with a project
+registry that names clients. Every hit is dated. Their descriptions tell an agent
 that a hit is dated evidence, not current truth, and that questions of what was
 decided or learned belong to the memory layer.
 

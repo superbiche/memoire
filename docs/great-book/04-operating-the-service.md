@@ -221,11 +221,11 @@ windows:
 
 - **`memoire-snapshot`**, daily at 02:30 (Europe/Paris). Runs the snapshot script
   with `--push --raw-only`: it produces the encrypted, generation-stamped
-  artifacts of raw custody described in chapter 3 and pushes them to a local
-  landing zone that the host's off-site sweeps carry away. It is pinned to the
-  node that has that landing zone, so after a hub failover to another node its
-  job pod stays pending until its deadline fails it, and that failed job is the
-  signal.
+  artifacts of raw custody described in chapter 3 and pushes them over ssh to the
+  landing zone that the off-site sweeps carry away, as the push-only identity
+  locked to that zone. It is not pinned: like the packer, it runs on the node that
+  holds the hub, so it keeps running after a hub failover. When the landing zone's
+  host cannot be reached the job fails, and that failed job is the signal.
 - **`memoire-raw-pack`**, daily at 04:15. Packs closed days of raw envelopes into
   immutable compressed parts (`--apply --grace-days 2 --max-seconds 5400`). It
   needs no database access, and its time bound keeps it inside the window between

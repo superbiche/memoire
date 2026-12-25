@@ -158,20 +158,35 @@ Resolution is done by one shared script and walks a precedence chain: an explici
 `MEMOIRE_PROJECT` environment variable wins outright; otherwise the nearest
 `.memoire` file found walking *up* from the working directory wins; otherwise a
 registry of path prefixes disambiguates same-basename collisions and folds paths
-from old home directories into their current project; and if all of that fails,
-the directory basename is used. A linked git worktree attributes as its main
-checkout (D164).
+from old home directories into their current project; otherwise the project
+registry says which project holds the directory; otherwise the checkout's git
+`origin` says it — a clone made anywhere of a registered project is that project,
+and a clone of any other repository takes the repository's name. When none of these
+answers, the key is `scratch`. A linked git worktree attributes as its main checkout
+(D164).
+
+**A directory name is never a project.** It used to be the last step, and every
+review clone, scratch directory and worktree created a project of its own. The one
+`scratch` key replaces them all; nothing is lost, because the event keeps its working
+directory and, in its payload, the directory it was attributed from. The session-start
+injector reads nothing by that key: what it holds is other sessions' work.
+
+Capture often reads a session after its worktree was removed, and a directory that is
+gone cannot say what it was. So the resolver notes it while the directory exists: one
+small file per linked worktree or identified checkout, in `project-dirs` under the
+Memoire home (`MEMOIRE_PROJECT_DIRS`), kept 30 days. A Codex rollout also records the
+origin of its repository, which answers when there is no note.
 
 Because the `.memoire` file travels with every copy of a repository, one project
 can legitimately be seen at several paths. The store records the roots it sees and
 raises an advisory alert when a project appears at a second one, since that is what
 a moved or mistaken repository looks like. Copies are left out of that comparison:
-anything under a temporary or cache directory, and a directory under `worktrees`
-whose project came from its `.memoire` file.
+anything under a temporary or cache directory, a directory under `worktrees`
+whose project came from its `.memoire` file, and every directory under `scratch`.
 
 Two details of that chain encode real lessons. First, **the fallback never
 fails** — capture must never break because identity was ambiguous, so an
-unrecognized directory captures under its basename rather than being dropped.
+unrecognized directory captures under `scratch` rather than being dropped.
 Second, **presence is what counts, not commit status**: a freshly created,
 not-yet-committed `.memoire` takes effect immediately, and no runtime git check is
 performed. Committing the file is the usage convention rather than the mechanism,

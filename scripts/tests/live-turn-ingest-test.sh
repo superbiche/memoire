@@ -26,9 +26,9 @@ LOG="$WORK/home/log/derive-auto.log"
 EXEC_LOG="$WORK/exec.log"
 touch "$EXEC_LOG"
 printf 'test-token\n' > "$WORK/home/token"
-# No project registry: one that covers the temporary directory would replace the
-# directory name the cases below expect as the project.
-export MEMOIRE_PROJECTS_REGISTRY="$WORK/no-registry.json"
+# The sessions below ran in /tmp/proj, which need not exist; the registry names it.
+export MEMOIRE_PROJECTS_REGISTRY="$WORK/registry.json"
+printf '{"projects":{"proj":{"paths":["/tmp/proj"]}}}\n' > "$MEMOIRE_PROJECTS_REGISTRY"
 
 fail() {
   echo "FAIL: $1" >&2

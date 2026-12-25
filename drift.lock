@@ -28,7 +28,7 @@ sig = "9d25798cb8671afa"
 [[bindings]]
 doc = "docs/ARCHITECTURE.md"
 target = "scripts/memoire-capture-claude.sh"
-sig = "b737686aa72783e9"
+sig = "7a7f38ebdae51b35"
 
 [[bindings]]
 doc = "docs/ARCHITECTURE.md"
@@ -38,7 +38,7 @@ sig = "c1db83c7b05e20ee"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "scripts/memoire-inject-claude.sh"
-sig = "b52452d887a8ef2a"
+sig = "7f8568ed4cec3317"
 
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
@@ -53,7 +53,7 @@ sig = "63709ba0ad8ee340"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "services/mcp/tools.go"
-sig = "772e0eb4363c39c3"
+sig = "407339b4f44335ad"
 
 [[bindings]]
 doc = "docs/RUNBOOK.md"

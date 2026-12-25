@@ -209,6 +209,7 @@ const readLog = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8")
 const lastLog = () => readLog().trim().split("\n").at(-1) ?? "";
 const dirOk = path.join(scratch, "ok"); const dirParentOff = path.join(scratch, "poff"); const dirChildOff = path.join(scratch, "coff");
 for (const d of [dirOk, dirParentOff, dirChildOff]) fs.mkdirSync(d, { recursive: true });
+fs.writeFileSync(path.join(dirOk, ".memoire"), "project: ok\n");
 fs.writeFileSync(path.join(dirParentOff, ".memoire"), "project: pp\ncapture: false\n");
 fs.writeFileSync(path.join(dirChildOff, ".memoire"), "project: cc\ncapture: false\n");
 

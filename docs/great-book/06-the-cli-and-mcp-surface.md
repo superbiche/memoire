@@ -297,6 +297,17 @@ bound; a negative value is treated as the default rather than silently lifting t
 bound; very large values are capped. The tool turns it into the `occurred_after`
 epoch the API takes.
 
+The captures of Memoire's own reads are left out of these three tools: a search
+repeats what it found, and its capture would match the next search as well as the
+evidence does. `include_memoire_reads` serves them too.
+
+A read that names no project also leaves out the projects of clients the calling
+session does not work for, and its last line says how many hits that removed.
+`all_projects` reads across every client, and naming a `project` reads that one,
+whoever owns it. The clients come from the project registry when the call is made;
+without a registry, nothing is left out; with a registry that cannot be read, only the
+session's own project is served.
+
 Search and timeline return one compact line per hit:
 
 ```
@@ -396,7 +407,8 @@ an embedding service is configured), `MEMOIRE_MODEL_ENDPOINTS` and
 
 Under `MEMOIRE_HOME` the service creates `queue/pending`, `queue/inflight`,
 `queue/failed`, `raw/` and `log/`. The queue directories are the durable outbox of
-chapter 2; `raw/` is the custody copy of chapter 3.
+chapter 2; `raw/` is the custody copy of chapter 3. The project resolver adds
+`project-dirs/`, its notes on which project a directory belonged to (chapter 5).
 
 ---
 

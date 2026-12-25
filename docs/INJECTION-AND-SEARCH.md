@@ -81,8 +81,9 @@ The blocks, in emission order, each with the condition that raises it:
   (600s), or any failed item — the hub cannot see what never arrived (D153).
 - `# [memoire] pull mode — content injection is OFF for this project` — pull
   mode is on; rides instead of the content block.
-- `# [memoire] project identity — no .memoire file in this repo` — resolution
-  fell through to basename in a git repo; proposes a key, operator decides.
+- `# [memoire] project identity — no .memoire file in this repo` — in a git repo
+  whose key came from a fallback step (project registry, origin or `scratch`);
+  proposes a key, operator decides.
 - `# [memoire] CLOCK ALERT — surface this to the operator` —
   `clock_skew_future_events` on `/v1/health` is non-zero (D152).
 - `# [memoire] review backlog — <project>` — unreviewed derivation output,
@@ -125,9 +126,12 @@ capped to the remaining budget, or it does not start.
 **Project scoping is resolved by one shared resolver**,
 `scripts/memoire-resolve-project.sh`, in fixed precedence: `MEMOIRE_PROJECT`,
 the nearest `.memoire` walking up, longest real path-prefix match in the
-registry, then basename as the fail-open fallback; linked worktrees fold to the
-parent checkout (D164). Injection must read the project id capture writes under
-— hence one resolver, not two derivations.
+path registry, the project registry, the git origin, then the one key `scratch`;
+linked worktrees fold to the parent checkout (D164; the chain is in
+[great book chapter 5](great-book/05-the-seams.md)). Injection must read the project
+id capture writes under — hence one resolver, not two derivations. A session under
+`scratch` gets the local blocks and the clock alert only: that key is shared by every
+directory nothing identifies, so what it holds belongs to other sessions.
 
 ## The MCP tool surface and its stability contract
 
@@ -151,6 +155,55 @@ no `occurred_after` bound. The compact
 hit-line format above is unchanged; the sibling continuation line it could
 carry for co-derived hits no longer appears, because raw hits carry no
 derivation run.
+
+**A read that names no project stays among the session's own** (Fibery #3055).
+`memoire_search`, `memoire_timeline` and `memoire_context` leave out the captures of
+client projects when the calling session is not of that client, and end with a line
+that says how many of the first hits were left out and how to read them. Nothing
+becomes unreadable: `all_projects=true` serves every project, `project=<key>` serves
+that project whoever owns it, and an id always serves its row.
+
+`services/mcp/groups.go` works the client groups out at each such call from the
+project registry (`LIAISON_PROJECTS_REGISTRY`, default `~/.agents/projects.json`),
+so no client is named in this repository or in the server's configuration:
+
+- An entry belongs to a client when its `client` field names one, or when its
+  `tracker` is not the operator's own (Liaison's rule for client repositories). The
+  client is the directory under a development root (`MEMOIRE_KEY_PREFIXES`, default
+  `~/dev`) that holds the entry; every entry of that directory is of the same client.
+  An entry outside such a directory is a group of its own.
+- The keys of a group are its entries' keys, directory names and `.memoire` projects,
+  the ids and aliases of the path registry that lie in its directory, and every key
+  made of the client's name and a suffix. A key that a project of no client carries
+  too stays readable.
+- The session's own group comes from its directory, resolved like its captures are
+  (`memoire-resolve-project.sh`), so a worktree or a clone counts as its repository.
+- Without a registry there is no group and nothing is left out. When the registry is
+  there and cannot be read, an unscoped read serves the session's own project only, and says so.
+
+The API side is a plain filter: `exclude_project` (repeatable query parameter) or
+`exclude_projects` (body field) on `/v1/search`, `/v1/context` and `/v1/timeline`,
+each entry a key or a key prefix followed by `*`, case ignored. A direct HTTP client
+gets what it asks for: the rule lives in the MCP server, where the session is known.
+A key left from before the current identity rules, which nothing links to a client,
+is not left out.
+
+**Memoire's own reads are left out by default** (Fibery #3097). A search echoes the
+text it found, so its capture matches the next search as well as the evidence does.
+`/v1/search`, `/v1/context` and `/v1/timeline` leave these captures out;
+`include_memoire_reads=true` (query parameter, body field or tool parameter) serves
+them. They are marked, never dropped: `GET /v1/observations` lists them and an id
+always serves its row. Two things identify them, both read-side only:
+
+- **The mark** `source_tool: "memoire"` in the event payload. The Claude Code hook
+  sets it on every `mcp__memoire__*` call. The Codex rollout reader sets it on such a
+  call, on its result (matched by call id), on a code-mode script that calls Memoire's
+  tools and no others, and on the messages of the session-start hook, which Codex
+  stores as developer messages.
+- **The tool name**, for events captured before the mark: the Claude Code hook text,
+  the Codex call and MCP item, the Pi and OpenCode tool entries. An old Codex result
+  holds only a call id, and an old code-mode script needs reading to classify, so both
+  stay visible. Nothing is rewritten.
 
 **The tool descriptions carry the standing rule for the consumer** (operator
 ruling 2026-09-25, `docs/rework/retrieval-consumer/README.md` "Ruled"; text

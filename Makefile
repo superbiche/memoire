@@ -25,10 +25,15 @@ derive:
 # cutover, then becomes the ledger's Makefile). The split is static in both
 # files — no marker-file branching, never an export-time rewrite.
 
-# Tests never read the operator's project registry: an entry covering the
-# temp directory (a scratch entry for /tmp, /var/tmp) replaces the basename
-# fallback several tests assert. A test that needs a registry sets its own.
+# Tests never read the operator's project registries: an entry covering the
+# temp directory (a scratch entry for /tmp, /var/tmp) replaces the fallback
+# several tests assert. A test that needs a registry sets its own. The resolver's
+# notes on directories (docs/great-book/05) never reach the live Memoire home, and
+# the session that runs the tests is not the session under test.
 test-core test-ops: export MEMOIRE_PROJECTS_REGISTRY := /nonexistent/memoire-projects.json
+test-core test-ops: export LIAISON_PROJECTS_REGISTRY := /nonexistent/projects.json
+test-core test-ops: export MEMOIRE_PROJECT_DIRS := /nonexistent/project-dirs
+unexport CLAUDE_PROJECT_DIR
 
 # go:embed all:dist needs a built (or at least present) dist; build the UI
 # once if it is missing so `go test` compiles on a fresh checkout.

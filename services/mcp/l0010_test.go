@@ -108,6 +108,24 @@ func TestQueryToolsSendRawRecentReads(t *testing.T) {
 	}
 }
 
+// The API leaves the captures of Memoire's own reads out; the tools say nothing
+// of them unless the caller asks (Fibery #3097).
+func TestToolsAskForOwnReadsOnlyOnRequest(t *testing.T) {
+	c, calls := recordingServer(t, `{"hits":[],"context":"[1] p raw: x"}`)
+	for _, h := range []toolHandler{handleSearch(c), handleTimeline(c), handleContext(c)} {
+		*calls = nil
+		callTool(t, h, map[string]any{"q": "needle"})
+		callTool(t, h, map[string]any{"q": "needle", "include_memoire_reads": true})
+		plain, asked := (*calls)[0], (*calls)[1]
+		if plain.query.Has("include_memoire_reads") || plain.body["include_memoire_reads"] != nil {
+			t.Errorf("a plain call sends include_memoire_reads: %v %v", plain.query, plain.body)
+		}
+		if asked.query.Get("include_memoire_reads") != "true" && asked.body["include_memoire_reads"] != true {
+			t.Errorf("the opt-in is not sent: %v %v", asked.query, asked.body)
+		}
+	}
+}
+
 func TestContextToolSendsRawRecentRead(t *testing.T) {
 	c, calls := recordingServer(t, `{"context":"[1] p raw: x"}`)
 	callTool(t, handleContext(c), map[string]any{"q": "needle"})
