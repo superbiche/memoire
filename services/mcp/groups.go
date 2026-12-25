@@ -57,6 +57,10 @@ type clientGroups struct {
 	// is in no group's keys: only the capture's directory decides, or, for a hub
 	// that sends no directory, every owner being left out.
 	multi map[string][]*clientGroup
+	// shared holds the keys claimed by both a client group and a project of no
+	// client, lower case. Like multi, such a key does not identify one owner on
+	// its own.
+	shared map[string]bool
 	// repos gives the groups of the registered projects that have a key or a
 	// folder name, lower case: worktrees are kept under those. A project of no
 	// client is there as nil.
@@ -131,7 +135,7 @@ func readRegistry[T any](path string) (map[string]T, error) {
 
 // loadClientGroups reads the registries.
 func loadClientGroups() (clientGroups, error) {
-	c := clientGroups{byName: map[string]*clientGroup{}, others: map[string]bool{}, multi: map[string][]*clientGroup{}, repos: map[string][]*clientGroup{}}
+	c := clientGroups{byName: map[string]*clientGroup{}, others: map[string]bool{}, multi: map[string][]*clientGroup{}, shared: map[string]bool{}, repos: map[string][]*clientGroup{}}
 	entries, err := readRegistry[registryEntry](agentsFile("LIAISON_PROJECTS_REGISTRY", "projects.json"))
 	if err != nil {
 		return c, err
@@ -234,16 +238,15 @@ func loadClientGroups() (clientGroups, error) {
 		}
 		claim(g, append(e.Aliases, id)...)
 	}
-	shared := map[string]bool{}
 	for _, g := range groups {
 		for key := range c.others {
 			if g.keys[key] {
 				delete(g.keys, key)
-				shared[key] = true
+				c.shared[key] = true
 			}
 		}
 	}
-	for key := range shared {
+	for key := range c.shared {
 		delete(c.others, key)
 	}
 	// A key two clients' groups both claim — a folder name such as "web" kept
@@ -362,7 +365,7 @@ func (f foreignProjects) hasKey(project string) bool {
 
 // has reports whether a hit is left out: by its key or, when the key does not
 // tell, by the directory it was captured in. A worktree's name is a weaker sign
-// than the session's own project key.
+// than the session's own project key, unless that key is shared.
 func (f foreignProjects) has(h searchHit) bool {
 	if f.hasKey(h.Project) {
 		return true
@@ -373,23 +376,28 @@ func (f foreignProjects) has(h searchHit) bool {
 	if g := f.clients.holding(h.CWD); g != nil {
 		return slices.Contains(f.groups, g)
 	}
-	if h.Project != scratchKey && strings.EqualFold(h.Project, f.own) {
+	key := strings.ToLower(h.Project)
+	owners := f.clients.multi[key]
+	if key != scratchKey && len(owners) == 0 && !f.clients.shared[key] && strings.EqualFold(h.Project, f.own) {
 		return false
+	}
+	isForeign := func(g *clientGroup) bool { return slices.Contains(f.groups, g) }
+	// Check worktree ownership before the shared-key fallback so a capture from
+	// a uniquely named worktree is attributed to its repository's client even
+	// when its project key is shared (Fibery #4356).
+	if named := f.clients.namedAfter(h.CWD); len(named) > 0 {
+		if !slices.ContainsFunc(named, func(g *clientGroup) bool { return !isForeign(g) }) {
+			return true
+		}
+		if !slices.ContainsFunc(named, isForeign) {
+			return false
+		}
 	}
 	// A key two clients share tells nothing on its own. With no directory to
 	// tell whose the capture is, it is left out only when every client that
 	// carries the key is left out: a hub from before the directory filter sends
 	// no directory (Fibery #4309).
-	if owners := f.clients.multi[strings.ToLower(h.Project)]; len(owners) > 0 {
-		for _, g := range owners {
-			if !slices.Contains(f.groups, g) {
-				return false
-			}
-		}
-		return true
-	}
-	named := f.clients.namedAfter(h.CWD)
-	return len(named) > 0 && !slices.ContainsFunc(named, func(g *clientGroup) bool { return !slices.Contains(f.groups, g) })
+	return len(owners) > 0 && !slices.ContainsFunc(owners, func(g *clientGroup) bool { return !isForeign(g) })
 }
 
 // exclusions is what hasKey knows, as the API's exclude_project entries. A key
