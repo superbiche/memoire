@@ -4,8 +4,7 @@
 set -uo pipefail
 
 # memoire-attribute-claude.sh — Claude Code `Stop` hook: attribution at Stop
-# (rework candidate docs/rework/retrieval-consumer/attribution-at-stop.md,
-# impact view attribution-increment-impact.md). Thin entry: kill switches and
+# (docs/RUNBOOK.md, "Attribution at Stop"). Thin entry: kill switches and
 # the cheap skips run here; the transcript scan, the forked question and the
 # queue write live in scripts/memoire-attribute-claude.py.
 #

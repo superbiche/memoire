@@ -1,9 +1,9 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Michel Tomas
-"""Attribution-at-Stop worker for Claude Code (rework candidate
-docs/rework/retrieval-consumer/attribution-at-stop.md; the measured hook v3 of the
-replay, memoire-replay spike-ad3b8ed9 hooks/stop-attrib.py, ported to production).
+"""Attribution-at-Stop worker for Claude Code: after a turn that read Memoire, ask the
+agent which served hits its reply used, and record the answer. The call log says what
+was served, not what was used.
 
 Called by scripts/memoire-attribute-claude.sh with the Stop hook payload file (owned
 and deleted here). Steps, each journaled under $MEMOIRE_HOME/hooks/attrib/<session>.jsonl:

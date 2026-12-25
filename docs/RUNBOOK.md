@@ -372,10 +372,9 @@ Memoire, not in each producer hook.
 ## Attribution at Stop (memoire-attribute-claude)
 
 Optional Claude Code `Stop` hook (`scripts/memoire-attribute-claude.sh`, worker
-`scripts/memoire-attribute-claude.py`; candidate card
-`docs/rework/retrieval-consumer/attribution-at-stop.md`). After a turn that made
-at least one `mcp__memoire__*` call, the worker asks a headless fork of the
-session (`claude -p --resume <session> --fork-session --session-id <fork id>`,
+`scripts/memoire-attribute-claude.py`). After a turn that made at least one
+`mcp__memoire__*` call, the worker asks a headless fork of the session
+(`claude -p --resume <session> --fork-session --session-id <fork id>`,
 same model, no tools) which served hits the reply used, and writes one
 `memory_usage` event for the turn. The main transcript never carries the
 question or the answer.
