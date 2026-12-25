@@ -32,8 +32,10 @@ import (
 //
 // A capture belongs to a group by its project key. Keys from before the current
 // identity rules are bare folder and worktree names that no registry lists, and a
-// folder name can be a client's and the operator's at once: for a key that does
-// not tell, the directory the capture was made in decides (Fibery #4309).
+// folder name can be a client's and the operator's at once, or two clients': a
+// key that does not tell leaves every group, and the directory the capture was
+// made in decides — or, when a hub sends no directory, every owner being left
+// out (Fibery #4309).
 //
 // Without a registry there is no group and nothing is left out. A registry that
 // is there and cannot be read says nothing about whose a project is: such a read
@@ -50,6 +52,11 @@ type clientGroups struct {
 	byName map[string]*clientGroup
 	others map[string]bool // keys, lower case, that only projects of no client carry
 	roots  []string        // development roots
+	// multi holds the keys two clients' groups both claim, lower case, with the
+	// groups that claim them. Such a key tells nothing whose a capture is, so it
+	// is in no group's keys: only the capture's directory decides, or, for a hub
+	// that sends no directory, every owner being left out.
+	multi map[string][]*clientGroup
 	// repos gives the groups of the registered projects that have a key or a
 	// folder name, lower case: worktrees are kept under those. A project of no
 	// client is there as nil.
@@ -124,7 +131,7 @@ func readRegistry[T any](path string) (map[string]T, error) {
 
 // loadClientGroups reads the registries.
 func loadClientGroups() (clientGroups, error) {
-	c := clientGroups{byName: map[string]*clientGroup{}, others: map[string]bool{}, repos: map[string][]*clientGroup{}}
+	c := clientGroups{byName: map[string]*clientGroup{}, others: map[string]bool{}, multi: map[string][]*clientGroup{}, repos: map[string][]*clientGroup{}}
 	entries, err := readRegistry[registryEntry](agentsFile("LIAISON_PROJECTS_REGISTRY", "projects.json"))
 	if err != nil {
 		return c, err
@@ -239,6 +246,27 @@ func loadClientGroups() (clientGroups, error) {
 	for key := range shared {
 		delete(c.others, key)
 	}
+	// A key two clients' groups both claim — a folder name such as "web" kept
+	// under two clients' development roots, or an alias both register — tells
+	// nothing whose a capture is: it leaves every group's keys, so that no
+	// session leaves another client out by it and no session hides its own
+	// client's captures behind it. The owners stay in c.multi, for a hub that
+	// sends no directory (Fibery #4309).
+	claimers := map[string][]*clientGroup{}
+	for _, g := range groups {
+		for key := range g.keys {
+			claimers[key] = append(claimers[key], g)
+		}
+	}
+	for key, owners := range claimers {
+		if len(owners) < 2 {
+			continue
+		}
+		for _, g := range owners {
+			delete(g.keys, key)
+		}
+		c.multi[key] = owners
+	}
 	return c, nil
 }
 
@@ -347,6 +375,18 @@ func (f foreignProjects) has(h searchHit) bool {
 	}
 	if h.Project != scratchKey && strings.EqualFold(h.Project, f.own) {
 		return false
+	}
+	// A key two clients share tells nothing on its own. With no directory to
+	// tell whose the capture is, it is left out only when every client that
+	// carries the key is left out: a hub from before the directory filter sends
+	// no directory (Fibery #4309).
+	if owners := f.clients.multi[strings.ToLower(h.Project)]; len(owners) > 0 {
+		for _, g := range owners {
+			if !slices.Contains(f.groups, g) {
+				return false
+			}
+		}
+		return true
 	}
 	named := f.clients.namedAfter(h.CWD)
 	return len(named) > 0 && !slices.ContainsFunc(named, func(g *clientGroup) bool { return !slices.Contains(f.groups, g) })

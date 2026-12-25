@@ -61,7 +61,9 @@ func clientHome(t *testing.T) string {
 		}}`,
 		".agents/memoire-projects.json": `{"projects":{
 			"globex-legacy": {"paths":["~/dev/globex/old-front"],"aliases":["old-front","infra"]},
-			"lab":           {"paths":["~/dev/src/lab"],"aliases":["bench"]}
+			"lab":           {"paths":["~/dev/src/lab"],"aliases":["bench"]},
+			"acme-mirror":   {"paths":["~/dev/acme/mirror-site"],"aliases":["shared-name"]},
+			"globex-mirror": {"paths":["~/dev/globex/globex-site"],"aliases":["shared-name"]}
 		}}`,
 		"dev/globex/front-app/.memoire": "# key\nproject: globex/front \n",
 	})
@@ -97,6 +99,7 @@ func TestClientGroupsOwnTheirKeys(t *testing.T) {
 		"consulting": "initech", "initech-site": "initech", "initech-next": "initech",
 		"shop": "shop", "shop-window": "",
 		"infra-g": "globex", "infra": "", // the operator has an infra too
+		"web": "", "shared-name": "", // two clients carry them: nobody's alone
 		"tools": "", "bare": "", "lab": "", "bench": "", "scratch": "", "acmeology": "",
 	} {
 		if got := owner(project); got != want {
@@ -359,6 +362,127 @@ func TestTheDirectoryTellsWhoseAnOldKeyIs(t *testing.T) {
 		}
 		if got := foreignTo(clients, resolveSession(t.Context())).has(hit); got != tc.out {
 			t.Errorf("a session in %s, %q captured in %q: left out %v, want %v", tc.session, tc.project, tc.cwd, got, tc.out)
+		}
+	}
+}
+
+// A folder name two clients both carry ("web" under ~/dev/acme and ~/dev/globex,
+// or an alias both register) is nobody's by the key alone: it leaves both groups'
+// keys, so no session leaves another client out by it, no session hides its own
+// client's captures behind it, and a hub that sends no directory leaves it out
+// only when every owner is left out (Fibery #4309, review round 1 F1).
+func TestTwoClientsShareAKey(t *testing.T) {
+	home := clientHome(t)
+	dev := filepath.Join(home, "dev")
+	resolver := filepath.Join(t.TempDir(), "resolve")
+	if err := os.WriteFile(resolver, []byte("#!/bin/sh\nprintf '%s\\t%s\\n' \"$(basename \"$2\")\" \"$2\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MEMOIRE_RESOLVE_PROJECT", resolver)
+	clients, err := loadClientGroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"web", "shared-name"} {
+		for name, g := range clients.byName {
+			if g.keys[key] {
+				t.Errorf("group %q still claims the shared key %q", name, key)
+			}
+		}
+		if owners := clients.multi[key]; len(owners) != 2 {
+			t.Errorf("the shared key %q has %d owners, want 2", key, len(owners))
+		}
+	}
+
+	sess := func(dir string) session {
+		t.Setenv("CLAUDE_PROJECT_DIR", dir)
+		return resolveSession(t.Context())
+	}
+	// Failure mode 1: the shared key must not mark globex as the session's own.
+	var names []string
+	for _, g := range foreignTo(clients, sess(dev+"/acme/web")).groups {
+		names = append(names, g.name)
+	}
+	slices.Sort(names)
+	if got := strings.Join(names, ","); got != "globex,initech,shop" {
+		t.Errorf("a session in acme/web whose project key is the shared one leaves out %q, want globex left out too", got)
+	}
+	// The API's exclusion must not carry the shared key: it would filter out the
+	// own client's captures before their directory can tell them apart.
+	f := foreignTo(clients, sess(dev+"/acme/api"))
+	excl := f.exclusions()
+	if slices.Contains(excl, "web") || slices.Contains(excl, "shared-name") {
+		t.Errorf("a shared key is excluded server-side, hiding the own client's captures: %v", excl)
+	}
+	if !slices.Contains(excl, "front") || !slices.Contains(excl, "globex-*") {
+		t.Errorf("the other client's own keys must still be excluded: %v", excl)
+	}
+
+	hit := func(project, cwd string) searchHit {
+		h := searchHit{Project: project}
+		if cwd != "" {
+			h.CWD = dev + cwd
+		}
+		return h
+	}
+	for _, tc := range []struct {
+		session, project, cwd string
+		out                   bool
+	}{
+		// The session of failure mode 1: globex's captures stay filtered.
+		{"/acme/web", "web", "/acme/web", false},        // its own client's, shared key
+		{"/acme/web", "web", "/globex/web", true},       // the other client's, shared key
+		{"/acme/web", "infra-g", "/globex/infra", true}, // the other client's, plain key
+		{"/acme/web", "front", "/globex/front-app", true},
+		// The session of failure mode 2: the shared key hides neither side.
+		{"/acme/api", "web", "/acme/web", false},  // its own client's capture
+		{"/acme/api", "web", "/globex/web", true}, // the other client's capture
+		{"/acme/api", "web", "", false},           // no directory: the own client shares the key
+		{"/acme/api", "shared-name", "", false},   // an alias both clients register
+		// An unrelated session leaves both clients out, directory or not.
+		{"/src/tools", "web", "/acme/web", true},
+		{"/src/tools", "web", "/globex/web", true},
+		{"/src/tools", "web", "", true}, // an old hub sends no directory: every owner is left out
+		// The symmetric session behaves the same.
+		{"/globex/web", "web", "/acme/web", true},
+		{"/globex/web", "web", "/globex/web", false},
+		{"/globex/web", "web", "", false},
+	} {
+		if got := foreignTo(clients, sess(dev+tc.session)).has(hit(tc.project, tc.cwd)); got != tc.out {
+			t.Errorf("a session in %s, %q captured in %q: left out %v, want %v", tc.session, tc.project, tc.cwd, got, tc.out)
+		}
+	}
+
+	// End to end, each failure mode through handleSearch. The stored list carries
+	// globex's plain-key captures, both clients' shared-key captures (one with a
+	// directory, one an old hub would send without), and an acme capture of its
+	// own.
+	stored := []string{
+		"infra-g " + dev + "/globex/infra",
+		"front " + dev + "/globex/front-app",
+		"web " + dev + "/globex/web",
+		"web " + dev + "/acme/web",
+		"acme-api",
+	}
+	serve := func(session string) string {
+		t.Setenv("CLAUDE_PROJECT_DIR", dev+session)
+		c, _ := storeServer(t, stored, true)
+		return resultText(t, callTool(t, handleSearch(c), map[string]any{"q": "found", "limit": float64(4)}))
+	}
+	for _, session := range []string{"/acme/web", "/acme/api"} {
+		text := serve(session)
+		for _, want := range []string{"[4]", "[5]"} { // acme's own captures
+			if !strings.Contains(text, want) {
+				t.Errorf("a session in %s must be served %s:\n%s", session, want, text)
+			}
+		}
+		for _, unwanted := range []string{"[1]", "[2]", "[3]"} { // globex's
+			if strings.Contains(text, unwanted) {
+				t.Errorf("a session in %s must not be served %s:\n%s", session, unwanted, text)
+			}
+		}
+		if !strings.Contains(text, "3 of the first 4 hits") {
+			t.Errorf("a session in %s must count the left-out hits:\n%s", session, text)
 		}
 	}
 }
