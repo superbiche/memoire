@@ -16,7 +16,7 @@ dev:
 derive:
 	go run -tags '$(GO_TAGS)' ./services/api/cmd/derive $(ARGS)
 
-# Test split (L0011 P3, memoire:D226/D228 docs/EXPORT-DESIGN.md §5):
+# Test split (L0011 P3, memoire:D226/D228):
 # `test` = test-core (public core, green in the public checkout and in the
 # home repo) + test-ops (ops scripts, local tooling lanes). Lanes whose
 # subject is private (generated decision state, fleet registry, cdk8s /
@@ -250,7 +250,8 @@ dist-check:
 quadlet-image:
 	podman build --target api -t localhost/memoire:latest -f services/api/Containerfile .
 
-# HL3 relocation (docs/HL3-HUB-RELOCATION-PLAN.md): the CronJob image.
+# The image of the Postgres hub's CronJobs and operator pods (derive, purge,
+# pgshadow and the other tools).
 ops-image:
 	podman build --target ops -t localhost/memoire-ops:latest -f services/api/Containerfile .
 

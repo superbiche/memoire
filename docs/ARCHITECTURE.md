@@ -8,7 +8,7 @@ The observation's `text` is a search projection, not custody: the payload is kep
 
 The HTTP API is canonical. MCP should arrive later as a thin adapter over HTTP, not as a second implementation of search or ingest behavior.
 
-SQLite is acceptable while Memoire is local and single-writer. Before Kubernetes or direct worker writes, run the storage gate documented in `docs/KICKOFF-PREP.md`.
+SQLite is acceptable while Memoire is local and single-writer. A shared hub runs on PostgreSQL. Before SQLite serves from Kubernetes or takes direct worker writes, check its locking on the target volume; if that is unreliable, use PostgreSQL, or keep one writer and send worker results through the API or the file queue.
 
 The container image is the deployment unit. Local dev and smoke use `podman compose`; the local always-on supervisor is a rootless Quadlet user unit. HL3 remains the Kubernetes/cdk8s target.
 

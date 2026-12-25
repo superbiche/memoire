@@ -8,7 +8,9 @@ additively" was corrected to a ruled STRICT-WIDENING carve-out to the
 additive-only schema law (schema/README.md; SQLite rebuild pattern in
 `schema/0016_byok_provider.sql`, PG constraint replacement in
 `schema-pg/0005_byok_provider.sql`). Ruling of record for the design
-direction: docs/LANE-MATRIX-BYOK-HANDOFF-2026-08-04.md §3.
+direction (operator, 2026-08-04): exactly two dialects, OpenAI-compatible v1
+and Anthropic, a closed set that only an operator ruling extends; the dialect
+is ported from Reveille Conductor, the proxy mechanics are not.
 
 ## 1. What exists, and what the port actually is
 
