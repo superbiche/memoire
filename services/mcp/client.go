@@ -117,6 +117,9 @@ type searchHit struct {
 	// that the API attached. The MCP server renders them and never fetches
 	// them: it stays a thin adapter over the HTTP surface.
 	Siblings []observationSibling `json:"siblings,omitempty"`
+	// CWD is the directory the capture was made in. An older server does not
+	// send it.
+	CWD string `json:"cwd,omitempty"`
 }
 
 // observationSibling mirrors the API's textless sibling pointer

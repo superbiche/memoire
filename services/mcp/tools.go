@@ -147,9 +147,11 @@ func handleTimeline(c *apiClient) toolHandler {
 
 // compactRead serves a search or a timeline as compact lines.
 func compactRead(ctx context.Context, c *apiClient, request mcp.CallToolRequest, path string, params url.Values) (*mcp.CallToolResult, error) {
-	resp, note, err := readOwnGroups(ctx, request, func(exclude []string) (hitsResponse, error) {
+	limit, _ := strconv.Atoi(params.Get("limit"))
+	resp, note, err := readOwnGroups(ctx, request, limit, func(exclude []string, limit int) (hitsResponse, error) {
 		var resp hitsResponse
 		params["exclude_project"] = exclude
+		intParam(params, "limit", limit)
 		return resp, c.get(path, params, &resp)
 	})
 	if err != nil {
@@ -158,44 +160,64 @@ func compactRead(ctx context.Context, c *apiClient, request mcp.CallToolRequest,
 	return mcp.NewToolResultText(withIdentityAlerts(request.GetString("project", ""), resp.IdentityAlerts, compactLines(resp.Hits)+note)), nil
 }
 
+// maxHits is the largest limit every topical read of the API takes; a larger one
+// falls back to the default.
+const maxHits = 200
+
 // readOwnGroups runs a read. When the caller named no project and did not ask
 // for all of them, hits of client groups the session is not part of are left
 // out: the read runs again without those projects, so that its limit counts
 // what is served, and the note says how many hits were left out and how to get
-// them. An API that does not know exclude_project yet answers the same thing
-// twice; what it still serves of those projects is dropped here.
-func readOwnGroups(ctx context.Context, request mcp.CallToolRequest, read func(exclude []string) (hitsResponse, error)) (hitsResponse, string, error) {
-	resp, err := read(nil)
+// them. What the API still serves of those projects is dropped here: hits that
+// only their directory tells apart, and all of them from an API that does not know
+// exclude_project yet. When that empties places on a full page, a wider read fills
+// them.
+func readOwnGroups(ctx context.Context, request mcp.CallToolRequest, limit int, read func(exclude []string, limit int) (hitsResponse, error)) (hitsResponse, string, error) {
+	resp, err := read(nil, limit)
 	if err != nil || len(resp.Hits) == 0 || request.GetString("project", "") != "" || request.GetBool("all_projects", false) {
 		return resp, "", err
 	}
-	groups, err := loadClientGroups()
+	clients, err := loadClientGroups()
 	if err != nil {
 		own, total := resolveSession(ctx).project, len(resp.Hits)
 		resp.Hits = slices.DeleteFunc(resp.Hits, func(h searchHit) bool { return h.Project != own })
 		resp.Context = "" // written by the API from the hits it served
 		return resp, fmt.Sprintf("\n\n(The project registry cannot be read, so only project %q is served; %d of the first %d hits were left out: %v. To read them: all_projects=true, or project=<key> for one project.)", own, total-len(resp.Hits), total, err), nil
 	}
-	if len(groups) == 0 {
+	if len(clients.byName) == 0 {
 		return resp, "", nil
 	}
-	foreign := foreignTo(groups, resolveSession(ctx))
-	isForeign := func(h searchHit) bool { return foreign.has(h.Project) }
+	foreign := foreignTo(clients, resolveSession(ctx))
 	total, left := len(resp.Hits), 0
+	ask, wide := limit, max(limit, min(4*limit, maxHits))
 	for _, h := range resp.Hits {
-		if isForeign(h) {
+		if foreign.has(h) {
 			left++
+			if !foreign.hasKey(h.Project) {
+				ask = wide
+			}
 		}
 	}
 	if left == 0 {
 		return resp, "", nil
 	}
-	if resp, err = read(foreign.exclusions()); err != nil {
-		return resp, "", err
-	}
-	if slices.ContainsFunc(resp.Hits, isForeign) {
-		resp.Hits = slices.DeleteFunc(resp.Hits, isForeign)
-		resp.Context = "" // written by the API from the hits it served
+	for {
+		if resp, err = read(foreign.exclusions(), ask); err != nil {
+			return resp, "", err
+		}
+		served := len(resp.Hits)
+		resp.Hits = slices.DeleteFunc(resp.Hits, foreign.has)
+		full := served >= ask && len(resp.Hits) < limit
+		if limit > 0 && len(resp.Hits) > limit {
+			resp.Hits = resp.Hits[:limit]
+		}
+		if len(resp.Hits) < served {
+			resp.Context = "" // written by the API from the hits it served
+		}
+		if !full || ask == wide {
+			break
+		}
+		ask = wide
 	}
 	return resp, fmt.Sprintf("\n\n(%d of the first %d hits belong to other clients' projects and were left out. To read them: all_projects=true, or project=<key> for one project.)", left, total), nil
 }
@@ -287,8 +309,9 @@ func handleContext(c *apiClient) toolHandler {
 		if request.GetBool("include_memoire_reads", false) {
 			body["include_memoire_reads"] = true
 		}
-		resp, note, err := readOwnGroups(ctx, request, func(exclude []string) (hitsResponse, error) {
+		resp, note, err := readOwnGroups(ctx, request, request.GetInt("limit", 10), func(exclude []string, limit int) (hitsResponse, error) {
 			var resp hitsResponse
+			body["limit"] = limit
 			if len(exclude) > 0 {
 				body["exclude_projects"] = exclude
 			}

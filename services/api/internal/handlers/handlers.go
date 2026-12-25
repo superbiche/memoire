@@ -697,7 +697,7 @@ func (h Handler) Context(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// One attach serves both the hits array and the prompt-ready string.
-	if err := h.store.AttachRunSiblings(r.Context(), hits, filter, db.SiblingsPerHit); err != nil {
+	if err := h.attach(r.Context(), hits, filter); err != nil {
 		h.writeReadError(w, r, err, len(body.Q), filter)
 		return
 	}
@@ -735,7 +735,7 @@ func (h Handler) Timeline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	if err := h.store.AttachRunSiblings(r.Context(), hits, filter, db.SiblingsPerHit); err != nil {
+	if err := h.attach(r.Context(), hits, filter); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -743,6 +743,17 @@ func (h Handler) Timeline(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"hits": hits, "total": len(hits), "next_cursor": nil}
 	h.attachIdentityAlerts(r, filter.Project, resp)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// attach fills what the search lanes leave empty on a page of hits: the run
+// siblings and, on a read that names no project, the directory of each capture.
+func (h Handler) attach(ctx context.Context, hits []db.SearchHit, filter db.ObservationFilter) error {
+	if filter.Project == "" {
+		if err := h.store.AttachCaptureDirs(ctx, hits); err != nil {
+			return err
+		}
+	}
+	return h.store.AttachRunSiblings(ctx, hits, filter, db.SiblingsPerHit)
 }
 
 // attachIdentityAlerts adds identity_alerts to a project-filtered read
@@ -1213,7 +1224,7 @@ func (h Handler) search(w http.ResponseWriter, r *http.Request, q string, filter
 		h.writeReadError(w, r, err, len(q), filter)
 		return
 	}
-	if err := h.store.AttachRunSiblings(r.Context(), hits, filter, db.SiblingsPerHit); err != nil {
+	if err := h.attach(r.Context(), hits, filter); err != nil {
 		h.writeReadError(w, r, err, len(q), filter)
 		return
 	}

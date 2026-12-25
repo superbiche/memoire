@@ -390,6 +390,9 @@ type SearchHit struct {
 	// text travels in a sibling, so the redaction and privacy surface is
 	// unchanged.
 	Siblings []ObservationSibling `json:"siblings,omitempty"`
+	// CWD is the directory the capture was made in, attached like Siblings
+	// and to reads that name no project only (AttachCaptureDirs).
+	CWD string `json:"cwd,omitempty"`
 }
 
 // ObservationSibling is a textless pointer to a run-sibling observation.
