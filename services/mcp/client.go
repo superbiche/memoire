@@ -133,7 +133,8 @@ type hitsResponse struct {
 	// Context is the prompt-ready block, /v1/context only.
 	Context string `json:"context,omitempty"`
 	// IdentityAlerts are liaison:D239 identity-conflict lines the server attaches to
-	// project-filtered reads; tools surface them ahead of their results.
+	// project-filtered reads, newest first; tools surface the newest after their
+	// results.
 	IdentityAlerts []string `json:"identity_alerts,omitempty"`
 }
 
@@ -255,21 +256,35 @@ func compactLine(h searchHit) string {
 		h.ID, h.Kind, marker, day, h.Project, provenance, h.ReviewState, elevated, body)
 }
 
-// withIdentityAlerts prepends identity-conflict lines (loud, operator-facing)
-// to a tool result body when the server attached any.
-func withIdentityAlerts(alerts []string, body string) string {
+// A key can hold one identity conflict per copy of a repository, hundreds of
+// them: an answer carries the newest few, each cut at a length no ordinary
+// line reaches.
+const (
+	identityAlertsShown = 3
+	identityAlertBytes  = 800
+)
+
+// withIdentityAlerts appends the identity-conflict lines (operator-facing) the
+// server attached to a project-filtered read. The tool's answer comes first and
+// the block is bounded, so no number of conflicts pushes the answer out of the
+// caller's size limit; the block counts them and says where to read the rest.
+func withIdentityAlerts(project string, alerts []string, body string) string {
 	if len(alerts) == 0 {
 		return body
 	}
+	shown := alerts[:min(len(alerts), identityAlertsShown)]
 	var b strings.Builder
-	b.WriteString("IDENTITY ALERT — surface this to the operator:\n")
-	for _, a := range alerts {
-		b.WriteString("! ")
-		b.WriteString(a)
-		b.WriteString("\n")
-	}
-	b.WriteString("\n")
 	b.WriteString(body)
+	fmt.Fprintf(&b, "\n\nIDENTITY ALERT — surface this to the operator (%d active", len(alerts))
+	if len(shown) < len(alerts) {
+		fmt.Fprintf(&b, ", the newest %d here; all of them: identity_alerts of GET /v1/timeline?project=%s&limit=1 on the Memoire API",
+			len(shown), url.QueryEscape(project))
+	}
+	b.WriteString("):")
+	for _, a := range shown {
+		b.WriteString("\n! ")
+		b.WriteString(strings.ToValidUTF8(truncate(a, identityAlertBytes), ""))
+	}
 	return b.String()
 }
 

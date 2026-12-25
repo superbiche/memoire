@@ -358,11 +358,18 @@ if [[ "$CONTENT_ENABLED" == "1" ]]; then
 fi
 
 # Identity-conflict alerts (liaison:D239 item 4): the server attaches them to
-# project-filtered timeline reads. Loud, first, and fail-open — a parse
-# failure must never suppress the context blocks.
-ALERT_LINES="$(printf '%s' "$RESPONSE" | jq -r '.identity_alerts // [] | .[] | "! " + .' 2>/dev/null)" || ALERT_LINES=""
-if [[ -n "$ALERT_LINES" ]]; then
-  printf '# [memoire] IDENTITY ALERT — surface this to the operator\n%s\n\n' "$ALERT_LINES"
+# project-filtered timeline reads, newest first. Loud, first, and fail-open — a
+# parse failure must never suppress the context blocks. A key can hold one
+# conflict per copy of a repository: the newest three ride, counted and cut, so
+# the blocks below keep their place in the session's context.
+ALERT_BLOCK="$(printf '%s' "$RESPONSE" | jq -r --arg project "$PROJECT" '
+  (.identity_alerts // []) as $a | select(($a | length) > 0)
+  | ("# [memoire] IDENTITY ALERT — surface this to the operator"
+     + if ($a | length) > 3 then " (\($a | length) active, the newest 3 here; all of them: identity_alerts of GET /v1/timeline?project=\($project | @uri)&limit=1 on the Memoire API)" else "" end),
+    ($a[:3][] | "! " + .[0:800])
+' 2>/dev/null)" || ALERT_BLOCK=""
+if [[ -n "$ALERT_BLOCK" ]]; then
+  printf '%s\n\n' "$ALERT_BLOCK"
 fi
 
 if [[ -n "$LINES" ]]; then

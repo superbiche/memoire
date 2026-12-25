@@ -38,7 +38,7 @@ sig = "c1db83c7b05e20ee"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "scripts/memoire-inject-claude.sh"
-sig = "9ab2f072be1b03e3"
+sig = "9b957f7d0e8bc00d"
 
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
@@ -53,7 +53,7 @@ sig = "63709ba0ad8ee340"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "services/mcp/tools.go"
-sig = "1d5948f0fd2756f8"
+sig = "5f86648b9bf75ea1"
 
 [[bindings]]
 doc = "docs/RUNBOOK.md"

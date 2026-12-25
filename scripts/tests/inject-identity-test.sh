@@ -114,4 +114,21 @@ done
 out="$(asks "$PLAIN" CLAUDE_PROJECT_DIR="$REPO")"
 grep -q 'project=keyed-repo' "$TMP/asked" || fail "the session home must decide the project, asked: $(cat "$TMP/asked")"
 
+# 9. A key can hold one identity conflict per copy of a repository: the newest
+# three ride, counted, and the context keeps its place (Fibery #4258).
+jq -n '{hits: [{id: 7, kind: "fact", review_state: "accepted", captured_at_epoch: 1, text: "the context"}],
+  identity_alerts: [range(120) | "conflict-\(.) " + ("x" * 2000)]}' > "$TMP/flood.json"
+cat > "$TMP/bin/curl" <<CURL
+#!/usr/bin/env bash
+case "\$*" in *"/v1/health"*) echo '{"clock_skew_future_events":0}' ;;
+  *) cat "$TMP/flood.json" ;; esac
+CURL
+out="$(asks "$REPO" MEMOIRE_INJECT_NOTES=0)"
+[[ "$(grep -c '^! conflict-' <<<"$out")" == 3 ]] || fail "only the newest three conflicts ride, got $(grep -c '^! conflict-' <<<"$out")"
+grep -q '^! conflict-2 ' <<<"$out" || fail "the three must be the first of the list, the newest"
+grep -q 'IDENTITY ALERT.*(120 active, the newest 3 here' <<<"$out" || fail "the block must count the conflicts"
+grep -q '/v1/timeline?project=keyed-repo&limit=1' <<<"$out" || fail "the block must say where the rest is"
+grep -q 'the context' <<<"$out" || fail "the context must still print"
+(( ${#out} < 5000 )) || fail "120 long conflicts printed ${#out} characters"
+
 echo "inject-identity-test: OK"
