@@ -140,6 +140,14 @@ t_conditions() {
   : > "$d/mh/queue/failed/1-x.json"; run "$d" -- --status
   [[ "$(cfire "$d" failed_items)" == true && "$(cval "$d" failed_items)" == 1 && $RC == 1 ]] && check "conditions: one failed item fires warn" || fail "conditions: failed item ($RC)"
 
+  # mktmp DIR NAME AGE BODY: what a killed writer leaves
+  mktmp() { local f; f="$1/mh/queue/pending/.$2-claude-code-$(printf '%064d' 7).json.tmp"; printf '%s' "$4" > "$f"; touch -d "@$((NOW - $3))" "$f"; }
+  d="$(mkenv unfinished)"; mktmp "$d" 1 59 x; mktmp "$d" 2 1799 x; mktmp "$d" 3 90000 ""; run "$d" -- --status
+  [[ "$(cfire "$d" unfinished_captures)" == false && $RC == 0 && "$(jq -c '[.queue.unfinished, .queue.unfinished_empty, .queue.pending_total]' "$d/out")" == '[2,1,0]' && "$(cat "$d/err")" == *" unfinished=2 "* ]] \
+    && check "conditions: a killed writer's captures are counted apart; a write in progress is not, an empty one raises nothing" || fail "conditions: unfinished ($RC) $(cat "$d/out")"
+  mktmp "$d" 2 1800 x; run "$d" -- --status
+  [[ "$(cfire "$d" unfinished_captures)" == true && "$(cval "$d" unfinished_captures)" == 1 && $RC == 1 ]] && check "conditions: a capture under a temporary name for 1800 s fires warn" || fail "conditions: stranded capture ($RC) $(cat "$d/out")"
+
   d="$(mkenv dead)"; mkq "$d" 1 21599; run "$d" -- --status
   [[ "$(cfire "$d" transport_dead)" == false && $RC == 1 ]] && check "conditions: oldest 21599 s is warn, not yet dead" || fail "conditions: 21599 ($RC) $(fire "$d")"
   mkq "$d" 1 21600; run "$d" -- --status

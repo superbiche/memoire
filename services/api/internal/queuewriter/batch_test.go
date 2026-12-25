@@ -264,9 +264,10 @@ func touchAt(t *testing.T, p string, age time.Duration) {
 	}
 }
 
-// SweepStaleTemps removes only files that carry this package's temp names:
-// a batch temp when it is old AND its writer is gone, a single-item temp when
-// it is older than 24 hours; never a queue item, never a fresh temp file.
+// SweepStaleTemps removes only files that carry this package's temp names and
+// do not hold the content their name says: a batch temp when it is old AND its
+// writer is gone, a single-item temp when it is older than 24 hours; never a
+// queue item, never a fresh temp file.
 func TestSweepStaleTemps(t *testing.T) {
 	cfg := testConfig(t)
 	sum := strings.Repeat("0f", 32)
@@ -293,8 +294,8 @@ func TestSweepStaleTemps(t *testing.T) {
 		}
 	}
 	n, err := SweepStaleTemps(cfg.Queue.Pending, StaleTempAge)
-	if err != nil || n != want {
-		t.Fatalf("sweep: removed %d, err %v (want %d)", n, err, want)
+	if err != nil || n != (SweepResult{Removed: want}) {
+		t.Fatalf("sweep: %+v, err %v (want %d removed)", n, err, want)
 	}
 	for name, f := range files {
 		_, err := os.Stat(filepath.Join(cfg.Queue.Pending, name))
@@ -302,8 +303,8 @@ func TestSweepStaleTemps(t *testing.T) {
 			t.Fatalf("%s: removed=%v, want %v", name, os.IsNotExist(err), f.gone)
 		}
 	}
-	if n, err := SweepStaleTemps(filepath.Join(cfg.Home, "absent"), StaleTempAge); err != nil || n != 0 {
-		t.Fatalf("a missing directory is not an error: %d, %v", n, err)
+	if n, err := SweepStaleTemps(filepath.Join(cfg.Home, "absent"), StaleTempAge); err != nil || n != (SweepResult{}) {
+		t.Fatalf("a missing directory is not an error: %+v, %v", n, err)
 	}
 }
 
@@ -322,16 +323,16 @@ func TestSweepKeepsFrozenWriter(t *testing.T) {
 	}
 	p := filepath.Join(cfg.Queue.Pending, fmt.Sprintf(".1790000000000-codex-cli-%s.json.tmp.%d.1", sum, c.Process.Pid))
 	touchAt(t, p, time.Minute)
-	if n, err := SweepStaleTemps(cfg.Queue.Pending, time.Second); err != nil || n != 0 {
-		t.Fatalf("a frozen writer's temp file was swept: removed %d, err %v", n, err)
+	if n, err := SweepStaleTemps(cfg.Queue.Pending, time.Second); err != nil || n != (SweepResult{}) {
+		t.Fatalf("a frozen writer's temp file was swept: %+v, err %v", n, err)
 	}
 	if _, err := os.Stat(p); err != nil {
 		t.Fatal("the frozen writer's temp file is gone")
 	}
 	_ = c.Process.Kill()
 	_ = c.Wait()
-	if n, err := SweepStaleTemps(cfg.Queue.Pending, time.Second); err != nil || n != 1 {
-		t.Fatalf("after the writer is gone the file must be swept: removed %d, err %v", n, err)
+	if n, err := SweepStaleTemps(cfg.Queue.Pending, time.Second); err != nil || n != (SweepResult{Removed: 1}) {
+		t.Fatalf("after the writer is gone the file must be swept: %+v, err %v", n, err)
 	}
 }
 
@@ -343,7 +344,7 @@ func TestLiveMarkInFileNames(t *testing.T) {
 	if got, ok := queuefile.Adapter(name); !ok || got != long[:48]+queuefile.LiveSuffix {
 		t.Fatalf("adapter field = %q (%v)", got, ok)
 	}
-	if !tempNameRE.MatchString("." + name + ".tmp") {
+	if tmp, ok := queuefile.ParseTemp("." + name + ".tmp"); !ok || tmp.Item != name {
 		t.Fatalf("the stale-temp sweep does not recognise the temp file of %s", name)
 	}
 	cfg := testConfig(t)

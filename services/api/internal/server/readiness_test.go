@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"memoire/services/api/internal/buildinfo"
 	"memoire/services/api/internal/config"
@@ -171,6 +172,36 @@ func TestHealthVersionIsBuildStamped(t *testing.T) {
 	buildinfo.Version = "postgres://probe.invalid/db?token=review-secret"
 	if v := getVersion(); v != "dev" {
 		t.Fatalf("hostile stamp reached the wire: version = %q", v)
+	}
+}
+
+// The queue's size, and the captures a killed writer left beside it, stay
+// visible while the database is away: that is when they pile up.
+func TestHealthCountsTheQueueWithoutTheStore(t *testing.T) {
+	cfg, store := newReadinessEnv(t)
+	handler := New(cfg, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	item := "1-claude-code-" + strings.Repeat("ab", 32) + ".json"
+	at := time.Now().Add(-time.Hour)
+	for _, name := range []string{item, "2" + item, "." + item + ".tmp"} {
+		p := filepath.Join(cfg.Queue.Pending, name)
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["queue_depth"] != 2.0 || body["queue_unfinished_depth"] != 1.0 || body["oldest_queue_age_seconds"].(float64) < 3600 {
+		t.Fatalf("health = %v", body)
 	}
 }
 

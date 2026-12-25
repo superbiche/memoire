@@ -21,6 +21,7 @@ import (
 	"memoire/services/api/internal/buildinfo"
 	"memoire/services/api/internal/config"
 	"memoire/services/api/internal/db"
+	"memoire/services/api/internal/queuefile"
 	"memoire/services/api/internal/queuewriter"
 	"memoire/services/api/internal/redact"
 )
@@ -107,6 +108,7 @@ func (h Handler) Health(w http.ResponseWriter, r *http.Request) {
 		"version":                  buildinfo.Public(),
 		"queue_depth":              queueDepth(h.cfg.Queue.Pending),
 		"queue_failed_depth":       failedQueueDepth(h.cfg.Queue.Failed),
+		"queue_unfinished_depth":   queuefile.Unfinished(h.cfg.Queue.Pending),
 		"oldest_queue_age_seconds": oldestQueueAgeSeconds(h.cfg.Queue.Pending),
 		// null until the exact seed behind HealthStats has landed: a lower
 		// bound must not read as the last write (write-stall checks).

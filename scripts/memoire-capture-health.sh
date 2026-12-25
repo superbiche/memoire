@@ -241,6 +241,15 @@ if [[ -d "$MEMOIRE_HOME/queue/failed" ]]; then
   FAILED="$(find "$MEMOIRE_HOME/queue/failed" -maxdepth 1 -name '*.json' -type f ! -name '*.error.json' 2>/dev/null | wc -l)"
   [[ "$FAILED" =~ ^[0-9]+$ ]] || FAILED=0
 fi
+# Captures under a temporary name because their writer was killed. The forwarder
+# (the drainer on a hub) gives a whole one its final name ten minutes later, so
+# one that is still there after UNFINISHED_S is stranded or was cut short. An
+# empty file holds no event any more: it is counted and raises nothing.
+UNFINISHED_S=1800; UNFINISHED=0; UNFINISHED_EMPTY=0; STRANDED=0
+if [[ -d "$MEMOIRE_HOME/queue/pending" ]]; then
+  read -r UNFINISHED UNFINISHED_EMPTY STRANDED < <(find "$MEMOIRE_HOME/queue/pending" -maxdepth 1 -name '.*.json.tmp*' -type f -printf '%T@ %s\n' 2>/dev/null \
+    | awk -v now="$NOW" -v old="$UNFINISHED_S" 'now - $1 >= 60 {n++; if ($2 == 0) e++; else if (now - $1 >= old) s++} END {print n + 0, e + 0, s + 0}')
+fi
 
 # Forwarder state (a hub or a client without the forwarder has no file).
 FWD_PRESENT=false; FWD_FAILS=0; FWD_LAST=0
@@ -329,6 +338,8 @@ f=0; (( PENDING > 0 && OLDEST_AGE >= BACKLOG_AGE_S )) && f=1
 cond backlog_age "$f" warn "$OLDEST_AGE" "$BACKLOG_AGE_S" "age in seconds of the oldest pending or inflight event"
 f=0; (( FAILED >= 1 )) && f=1
 cond failed_items "$f" warn "$FAILED" 1 "poisoned events in queue/failed"
+f=0; (( STRANDED >= 1 )) && f=1
+cond unfinished_captures "$f" warn "$STRANDED" 1 "captures left under a temporary name by a killed writer for more than $UNFINISHED_S s: nothing finishes them (is the forwarder running?), or the event was cut short"
 # Dead only when nothing is draining: a forwarder that succeeded within the
 # threshold and is still running (a laptop after a resume, retrying) is the
 # ordinary backlog warn. No forwarder status, no success yet, an old success or
@@ -559,6 +570,7 @@ STATUS="$(jq -nc --arg state "$STATE" --arg host "$HOST" --arg time "$ISO" --arg
   --arg home "$MEMOIRE_HOME" --arg conds "$CONDS" --arg firing "$FIRING" --arg cleared "$CLEARED" --arg skipped "$SKIPPED" \
   --argjson remind "$REMIND_S" \
   --argjson pending "$PENDING_ONLY" --argjson inflight "$INFLIGHT" --argjson ptotal "$PENDING" --argjson age "$OLDEST_AGE" --argjson failed "$FAILED" \
+  --argjson unfinished "$UNFINISHED" --argjson uempty "$UNFINISHED_EMPTY" \
   --argjson fpresent "$FWD_PRESENT" --argjson ffails "$FWD_FAILS" --argjson flast "$FWD_LAST" \
   --argjson hdepth "${HUB_DEPTH:-null}" --argjson hsince "${HUB_SINCE:-null}" \
   --argjson units "$UNITS_JSON" '
@@ -569,7 +581,8 @@ STATUS="$(jq -nc --arg state "$STATE" --arg host "$HOST" --arg time "$ISO" --arg
    conditions: ($conds | split("\n") | map(select(length > 0) | split("\t") |
      {name: .[0], firing: (.[1] == "1"), severity: .[2],
       value: (.[3] | tonumber? // .), threshold: (.[4] | tonumber? // .), detail: .[5]})),
-   queue: {pending: $pending, inflight: $inflight, pending_total: $ptotal, oldest_pending_age_s: $age, failed: $failed},
+   queue: {pending: $pending, inflight: $inflight, pending_total: $ptotal, oldest_pending_age_s: $age, failed: $failed,
+     unfinished: $unfinished, unfinished_empty: $uempty},
    forwarder: {present: $fpresent, consecutive_failures: $ffails, last_success_epoch: $flast},
    hub: {queue_failed_depth: $hdepth, failed_since_epoch: $hsince},
    units: $units,
@@ -577,7 +590,7 @@ STATUS="$(jq -nc --arg state "$STATE" --arg host "$HOST" --arg time "$ISO" --arg
 
 kv state "$STATE"
 kv firing "${FIRING:--}"
-kv pending_total "$PENDING"; kv oldest_s "$OLDEST_AGE"; kv failed "$FAILED"; kv hub_failed "${HUB_DEPTH:--}"
+kv pending_total "$PENDING"; kv oldest_s "$OLDEST_AGE"; kv failed "$FAILED"; kv unfinished "$UNFINISHED"; kv hub_failed "${HUB_DEPTH:--}"
 
 finish() { emit_log; case "$STATE" in critical) exit 2 ;; warn) exit 1 ;; *) exit 0 ;; esac; }
 

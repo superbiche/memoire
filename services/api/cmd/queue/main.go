@@ -254,10 +254,8 @@ func runBatch(path string, defaults db.EventInput, projectRoot, projectSource st
 	if err := cfg.EnsureDirs(); err != nil {
 		return err
 	}
-	// Temp files of earlier batches that a SIGKILL or a power cut left behind
-	// hold conversation content under the queue directory: remove them before
-	// staging new ones.
-	// Only the temp files of a writer that no longer exists go (see
+	// Temp files of earlier writers that a SIGKILL or a power cut left behind:
+	// a whole one becomes the queue item it is, any other is removed (see
 	// SweepStaleTemps). MEMOIRE_QUEUE_STALE_TEMP_S shortens the age bound; it
 	// exists for the tests.
 	staleAge := queuewriter.StaleTempAge

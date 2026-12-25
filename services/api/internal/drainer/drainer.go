@@ -21,6 +21,7 @@ import (
 	"memoire/services/api/internal/config"
 	"memoire/services/api/internal/db"
 	"memoire/services/api/internal/queuefile"
+	"memoire/services/api/internal/queuewriter"
 	"memoire/services/api/internal/rawstore"
 )
 
@@ -28,10 +29,12 @@ type Drainer struct {
 	cfg    config.Config
 	store  *db.Store
 	logger *slog.Logger
+
+	sweeper *queuewriter.Sweeper
 }
 
 func New(cfg config.Config, store *db.Store, logger *slog.Logger) Drainer {
-	return Drainer{cfg: cfg, store: store, logger: logger}
+	return Drainer{cfg: cfg, store: store, logger: logger, sweeper: &queuewriter.Sweeper{}}
 }
 
 func (d Drainer) Run(ctx context.Context) {
@@ -157,6 +160,7 @@ func (d Drainer) reconcile(ctx context.Context) {
 }
 
 func (d Drainer) drain(ctx context.Context) {
+	d.sweeper.Sweep(d.cfg.Queue.Pending, d.logger)
 	entries, err := os.ReadDir(d.cfg.Queue.Pending)
 	if err != nil {
 		d.logger.Warn("read pending queue", "err", err)

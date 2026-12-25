@@ -102,6 +102,7 @@ import (
 
 	memdb "memoire/services/api/internal/db"
 	"memoire/services/api/internal/drainer"
+	"memoire/services/api/internal/queuefile"
 	"memoire/services/api/internal/rawstore"
 )
 
@@ -862,7 +863,11 @@ func scanFiles(opts Options, sets idSets) (FileMatches, error) {
 		}
 		for _, entry := range entries {
 			name := entry.Name()
-			if entry.IsDir() || !strings.HasSuffix(name, ".json") || strings.HasSuffix(name, ".error.json") {
+			// A killed writer's temp file counts as the item it is about to
+			// become: the queue sweep renames a whole one (queuewriter.
+			// SweepStaleTemps), which would bring a purged event back.
+			_, temp := queuefile.ParseTemp(name)
+			if entry.IsDir() || (!temp && !strings.HasSuffix(name, ".json")) || strings.HasSuffix(name, ".error.json") {
 				continue
 			}
 			b, err := os.ReadFile(filepath.Join(dir.path, name))

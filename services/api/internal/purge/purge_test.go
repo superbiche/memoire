@@ -965,3 +965,26 @@ func TestSQLiteEmbeddingsTableCascadesWhenPresent(t *testing.T) {
 		t.Fatalf("surviving embeddings=%d, want 1 (obs 12)", got)
 	}
 }
+
+// The queue sweep gives a killed writer's temp file its final name, so a purge
+// that left it would see the event come back.
+func TestPurgeMatchesTempOfAKilledWriter(t *testing.T) {
+	fx := newFixture(t)
+	fx.opts.Selector = Selector{Project: "purgeme"}
+	h := strings.Repeat("ab", 32)
+	for name, project := range map[string]string{
+		".1-claude-code-" + h + ".json.tmp":     "purgeme",
+		".2-claude-code-" + h + ".json.tmp.9.1": "purgeme",
+		".3-claude-code-" + h + ".json.tmp":     "keep",
+		".readiness-probe-1.tmp":                "purgeme",
+	} {
+		body := fmt.Sprintf(`{"project":%q,"source_adapter":"claude-code","source_event_id":"t"}`, project)
+		if err := os.WriteFile(filepath.Join(fx.opts.PendingDir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := Run(context.Background(), fx.opts)
+	if err != nil || report.PendingFilesMatched != 3 {
+		t.Fatalf("pending matches = %d, %v; want p1.json and the two temp files", report.PendingFilesMatched, err)
+	}
+}
