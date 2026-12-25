@@ -125,6 +125,7 @@ func TestMetricsUnauthenticatedSurface(t *testing.T) {
 	for _, want := range []string{
 		"memoire_queue_depth 0\n",
 		"memoire_queue_failed_depth 0\n",
+		"memoire_queue_unfinished_depth 0\n",
 		"memoire_queue_oldest_age_seconds 0\n",
 		"memoire_redaction_contract_violations_total 0\n",
 		"memoire_clock_skew_future_events 1\n",

@@ -13,7 +13,7 @@ sig = "df640e5f70e67c17"
 [[bindings]]
 doc = "AGENTS.md"
 target = "services/api/internal/queuewriter/queuewriter.go"
-sig = "1a42975cd45dee48"
+sig = "5f46ca177bc1259e"
 
 [[bindings]]
 doc = "AGENTS.md"
@@ -53,7 +53,7 @@ sig = "63709ba0ad8ee340"
 [[bindings]]
 doc = "docs/INJECTION-AND-SEARCH.md"
 target = "services/mcp/tools.go"
-sig = "5f86648b9bf75ea1"
+sig = "1d6c6ffc5fb95274"
 
 [[bindings]]
 doc = "docs/RUNBOOK.md"

@@ -140,6 +140,14 @@ t_conditions() {
   : > "$d/mh/queue/failed/1-x.json"; run "$d" -- --status
   [[ "$(cfire "$d" failed_items)" == true && "$(cval "$d" failed_items)" == 1 && $RC == 1 ]] && check "conditions: one failed item fires warn" || fail "conditions: failed item ($RC)"
 
+  # mktmp DIR NAME AGE BODY: what a killed writer leaves
+  mktmp() { local f; f="$1/mh/queue/pending/.$2-claude-code-$(printf '%064d' 7).json.tmp"; printf '%s' "$4" > "$f"; touch -d "@$((NOW - $3))" "$f"; }
+  d="$(mkenv unfinished)"; mktmp "$d" 1 59 x; mktmp "$d" 2 1799 x; mktmp "$d" 3 90000 ""; run "$d" -- --status
+  [[ "$(cfire "$d" unfinished_captures)" == false && $RC == 0 && "$(jq -c '[.queue.unfinished, .queue.unfinished_empty, .queue.pending_total]' "$d/out")" == '[2,1,0]' && "$(cat "$d/err")" == *" unfinished=2 "* ]] \
+    && check "conditions: a killed writer's captures are counted apart; a write in progress is not, an empty one raises nothing" || fail "conditions: unfinished ($RC) $(cat "$d/out")"
+  mktmp "$d" 2 1800 x; run "$d" -- --status
+  [[ "$(cfire "$d" unfinished_captures)" == true && "$(cval "$d" unfinished_captures)" == 1 && $RC == 1 ]] && check "conditions: a capture under a temporary name for 1800 s fires warn" || fail "conditions: stranded capture ($RC) $(cat "$d/out")"
+
   d="$(mkenv dead)"; mkq "$d" 1 21599; run "$d" -- --status
   [[ "$(cfire "$d" transport_dead)" == false && $RC == 1 ]] && check "conditions: oldest 21599 s is warn, not yet dead" || fail "conditions: 21599 ($RC) $(fire "$d")"
   mkq "$d" 1 21600; run "$d" -- --status
@@ -417,6 +425,19 @@ EOB
   hubdown; T=$((NOW + DAY + 3)) run "$d" "${on[@]}" MEMOIRE_API_TOKEN="env-$secret"; cat "$d/out" "$d/err" >> "$d/all"
   [[ "$(wc -l < "$d/curl.argv")" == 4 && -s "$d/notify.log" ]] && ! grep -q "$secret" "$d/all" "$d/curl.argv" "$d/notify.log" "$d/mh/health-state.json" "$d"/sink.in.* \
     && check "hub: the bearer is in no argument, log line, status, state file, toast or sink payload" || fail "hub: bearer leak $(grep -l "$secret" "$d/all" "$d/curl.argv" "$d/notify.log" "$d/mh/health-state.json" "$d"/sink.in.*)"
+
+  d="$(mkenv hubage)"; realcurl "$d"; hubdown; hubup "$d" || return
+  on=(MEMOIRE_BASE_URL="$HUB" DBUS_SESSION_BUS_ADDRESS=unix:path=/x)
+  # events the hub keeps in its queue because its database does not take them
+  hubaged() { printf '{"queue_failed_depth":0,"clock_skew_future_events":0,"oldest_queue_age_seconds":%s}\n' "$2" > "$1/hub.body"; }
+  hubaged "$d" 21599; T=$((NOW + 61)) run "$d" "${on[@]}"
+  [[ $RC == 0 && "$(grep -c 'event=recovered\|event=none' "$d/err")" == 1 ]] && check "hub: a queue whose oldest event is 21599 s old is no alert" || fail "hub: queue age 21599 rc=$RC $(cat "$d/err")"
+  hubaged "$d" 21600; T=$((NOW + 62)) run "$d" "${on[@]}"
+  [[ $RC == 1 && "$(grep -c 'firing=hub_queue_age .*event=change' "$d/err")" == 1 ]] && check "hub: an event the hub could not store for 21600 s warns" || fail "hub: queue age 21600 rc=$RC $(cat "$d/err")"
+  hubsays "$d" 0; T=$((NOW + 63)) run "$d" "${on[@]}"
+  [[ $RC == 1 && "$(grep -c 'firing=hub_queue_age .*event=none' "$d/err")" == 1 ]] && check "hub: a body without the age is not a recovery" || fail "hub: queue age carried rc=$RC $(cat "$d/err")"
+  hubaged "$d" 0; T=$((NOW + 64)) run "$d" "${on[@]}"
+  [[ $RC == 0 && "$(grep -c 'event=recovered' "$d/err")" == 1 ]] && check "hub: an empty hub queue recovers" || fail "hub: queue age recovery rc=$RC $(cat "$d/err")"
 }
 
 # ---- state machine + desktop ---------------------------------------------------------------

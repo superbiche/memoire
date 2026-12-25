@@ -5,6 +5,7 @@ package forwarder
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -571,5 +572,34 @@ func TestUnclaimableItemsDoNotSpinTheCycle(t *testing.T) {
 	}
 	if d := MeasureDepths(cfg); d.PendingDepth != batchMaxItems+4 {
 		t.Fatalf("depths %+v", d)
+	}
+}
+
+// A whole capture whose writer was killed before its rename is delivered, and is
+// visible in the status until then (Fibery #4308).
+func TestForwardsCaptureOfAKilledWriter(t *testing.T) {
+	cfg := testConfig(t)
+	body := `{"source_event_id":"killed"}`
+	tmp := fmt.Sprintf(".1-claude-code-%x.json.tmp", sha256.Sum256([]byte(body)))
+	writePending(t, cfg, tmp, body)
+	at := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(cfg.Queue.Pending, tmp), at, at); err != nil {
+		t.Fatal(err)
+	}
+	if d := MeasureDepths(cfg); d.PendingDepth != 0 || d.UnfinishedDepth != 1 {
+		t.Fatalf("depths before = %+v", d)
+	}
+	var got []string
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent, _ := envelopes(t, r)
+		got = append(got, sent...)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, `{"queued":true}`)
+	}))
+	defer hub.Close()
+	cfg.ForwardURL = hub.URL + "/v1"
+	newTestForwarder(t, cfg).ForwardOnce(context.Background())
+	if len(got) != 1 || got[0] != body || len(mustDir(t, cfg.Queue.Pending)) != 0 {
+		t.Fatalf("the hub got %q, pending holds %v", got, mustDir(t, cfg.Queue.Pending))
 	}
 }

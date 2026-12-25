@@ -73,6 +73,7 @@ import (
 	"memoire/services/api/internal/config"
 	"memoire/services/api/internal/drainer"
 	"memoire/services/api/internal/queuefile"
+	"memoire/services/api/internal/queuewriter"
 )
 
 const (
@@ -123,6 +124,7 @@ type Forwarder struct {
 	// noBatchRoute is set for the rest of a cycle once the hub answered that it
 	// has no batch route.
 	noBatchRoute bool
+	sweeper      queuewriter.Sweeper
 }
 
 // New builds a Forwarder. cfg.ForwardURL must be set; the hub bearer token is
@@ -228,6 +230,7 @@ type item struct {
 // at least one item, and an item that cannot be claimed is excluded for the
 // rest of the cycle, so the loop terminates.
 func (f *Forwarder) ForwardOnce(ctx context.Context) {
+	f.sweeper.Sweep(f.cfg.Queue.Pending, f.logger)
 	worked := false
 	defer func() {
 		if worked {
@@ -680,6 +683,7 @@ type Depths struct {
 	PendingDepth            int   `json:"pending_depth"`
 	InflightDepth           int   `json:"inflight_depth"`
 	FailedDepth             int   `json:"failed_depth"`
+	UnfinishedDepth         int   `json:"unfinished_depth"` // see queuefile.Unfinished
 	OldestPendingAgeSeconds int64 `json:"oldest_pending_age_seconds"`
 }
 
@@ -688,6 +692,7 @@ func MeasureDepths(cfg config.Config) Depths {
 		PendingDepth:            countFiles(cfg.Queue.Pending, false),
 		InflightDepth:           countFiles(cfg.Queue.Inflight, false),
 		FailedDepth:             countFiles(cfg.Queue.Failed, true),
+		UnfinishedDepth:         queuefile.Unfinished(cfg.Queue.Pending),
 		OldestPendingAgeSeconds: oldestAgeSeconds(cfg.Queue.Pending),
 	}
 }

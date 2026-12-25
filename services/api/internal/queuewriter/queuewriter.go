@@ -13,12 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -472,35 +471,60 @@ func annotateRedactions(meta json.RawMessage, hits []redact.Hit) json.RawMessage
 func writePendingBytes(cfg config.Config, sourceAdapter string, live bool, body []byte) (Result, error) {
 	name := queueFileNameAt(nextStamp(), sourceAdapter, live, body)
 	finalPath := filepath.Join(cfg.Queue.Pending, name)
-	tmpPath := filepath.Join(cfg.Queue.Pending, "."+name+".tmp")
-
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	err := publish(finalPath, body)
+	if errors.Is(err, os.ErrNotExist) {
+		// The temp file was gone when this writer, stopped for longer than
+		// StaleTempAge (a laptop asleep), came to rename it: a sweep had finished
+		// the rename or removed a half-written file. Same name and same bytes, so
+		// writing it again is right in both cases, also when a consumer took the
+		// item meanwhile: ingest keeps one event per source_event_id.
+		err = publish(finalPath, body)
+	}
 	if err != nil {
 		return Result{}, err
 	}
-	closed := false
-	defer func() {
-		if !closed {
-			_ = f.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	return Result{Path: finalPath, Name: name}, nil
+}
+
+// Test seams: beforePublish runs when the temp file is whole and still has its
+// temporary name, syncFile is the sync that follows the rename.
+var (
+	beforePublish = func(tmpPath string) {}
+	syncFile      = (*os.File).Sync
+)
+
+// publish writes one item: whole under a temporary name, renamed, then synced.
+// The sync comes last because it is the slow step (milliseconds on an idle
+// disk, 20 s measured on a busy one) and the callers are hooks with a limit of
+// a few seconds: a writer killed in it leaves a whole item under its final name.
+// The caller is still told of success only once file and directory are synced.
+// When a sync fails, the item stays and the caller gets the error: a second
+// write of the event is a duplicate that ingest drops, never a loss.
+func publish(finalPath string, body []byte) error {
+	dir, name := filepath.Split(finalPath)
+	tmpPath := filepath.Join(dir, "."+name+".tmp")
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
 	if _, err := f.Write(body); err != nil {
-		return Result{}, err
+		_ = os.Remove(tmpPath)
+		return err
 	}
-	if err := f.Sync(); err != nil {
-		return Result{}, err
-	}
-	if err := f.Close(); err != nil {
-		return Result{}, err
-	}
-	closed = true
+	beforePublish(tmpPath)
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		_ = os.Remove(tmpPath)
-		return Result{}, err
+		return err
 	}
-	_ = syncDir(cfg.Queue.Pending)
-	return Result{Path: finalPath, Name: name}, nil
+	if err := syncFile(f); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	_ = syncDir(dir)
+	return nil
 }
 
 func PayloadFromText(text string) json.RawMessage {
@@ -875,82 +899,131 @@ func (b *Batch) Commit() ([]Result, error) {
 	return results, firstErr
 }
 
-// StaleTempAge is the age past which SweepStaleTemps may treat a batch temp
-// file as the leftover of a dead writer. Age alone never decides: the writer
-// named in the file must also be gone (a writer frozen for hours, a laptop
-// asleep in the middle of a write, still owns its temp files).
+// StaleTempAge is the age past which SweepStaleTemps may treat a temp file as
+// the leftover of a dead writer.
 const StaleTempAge = 10 * time.Minute
 
-// StaleSingleTempAge is the age past which SweepStaleTemps removes a
-// single-item temp file (".<name>.tmp"). That form carries no pid, so a
-// live writer cannot be told from a dead one: only a very old file goes.
+// StaleSingleTempAge is the age past which SweepStaleTemps removes a single-item
+// temp file (".<name>.tmp") that is not a whole item. That form carries no pid,
+// so a live writer cannot be told from a dead one: only a very old file goes.
 const StaleSingleTempAge = 24 * time.Hour
 
-// tempNameRE matches exactly the temp names this package creates: the batch
-// form ".<ms>-<adapter>-<sha256>.json.tmp.<pid>.<seq>" (group 1: the pid of
-// the writer) and the single-item form ".<ms>-<adapter>-<sha256>.json.tmp".
-// A real queue item never starts with a dot.
-var tempNameRE = regexp.MustCompile(`^\.[0-9]+-[a-zA-Z0-9._-]+-[0-9a-f]{64}\.json\.tmp(?:\.([0-9]+)\.[0-9]+)?$`)
-
 // processAlive reports whether a process with this pid exists. EPERM means it
-// exists (another user's); a pid that does not fit an int32 cannot be one.
+// exists (another user's); a negative pid is not one this package wrote.
 func processAlive(pid int) bool {
-	if pid <= 0 || pid > math.MaxInt32 {
-		return true // not a pid this package wrote: keep the file
+	if pid <= 0 {
+		return true // keep the file
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || !errors.Is(err, syscall.ESRCH)
 }
 
-// SweepStaleTemps removes temp files of earlier writers (killed by SIGKILL, a
-// power cut, ...) from the pending directory. A file goes only if its name is
-// one of this package's temp names and:
-//   - batch form: it was last modified more than olderThan ago AND the process
-//     whose pid the name carries no longer exists;
-//   - single-item form: it was last modified more than
-//     max(olderThan, StaleSingleTempAge) ago.
+// SweepResult is what a sweep did with the temp files it found.
+type SweepResult struct {
+	Recovered int // whole items that now have their final name
+	Removed   int // files whose event never reached the disk whole
+}
+
+// SweepStaleTemps settles the temp files of earlier writers (killed by SIGKILL,
+// a hook's time limit, a power cut) in the pending directory. A file is looked at
+// only when its name is one of this package's temp names, it was last modified
+// more than olderThan ago and, in the batch form, the process its name carries
+// no longer exists. Then:
+//   - its content has the hash its name says: it is a whole item, and the sweep
+//     finishes the rename its writer did not reach. The name is made of the
+//     content, so this is safe when the final name exists already (same bytes),
+//     when the item was already delivered (ingest keeps one event per
+//     source_event_id, and that is in the bytes) and when the writer still lives
+//     (see writePendingBytes; a batch reports an error and its caller queues the
+//     same events again);
+//   - any other content is an event that was never whole on disk: the file is
+//     removed, in the single-item form after StaleSingleTempAge only.
 //
-// It never touches a queue item or any other file. It returns how many files
-// it removed.
-func SweepStaleTemps(pending string, olderThan time.Duration) (int, error) {
+// A file that cannot be read stays. Nothing else in the directory is touched.
+func SweepStaleTemps(pending string, olderThan time.Duration) (SweepResult, error) {
+	var res SweepResult
 	entries, err := os.ReadDir(pending)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
+			return res, nil
 		}
-		return 0, err
-	}
-	singleAge := StaleSingleTempAge
-	if olderThan > singleAge {
-		singleAge = olderThan
+		return res, err
 	}
 	now := time.Now()
-	removed := 0
 	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		m := tempNameRE.FindStringSubmatch(e.Name())
-		if m == nil {
+		tmp, ok := queuefile.ParseTemp(e.Name())
+		if !ok {
 			continue
 		}
 		info, err := e.Info()
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if m[1] == "" {
-			if !info.ModTime().Before(now.Add(-singleAge)) {
-				continue
-			}
-		} else {
-			pid, perr := strconv.Atoi(m[1])
-			if perr != nil || !info.ModTime().Before(now.Add(-olderThan)) || processAlive(pid) {
-				continue
-			}
+		age := now.Sub(info.ModTime())
+		if age <= olderThan || (tmp.PID != 0 && processAlive(tmp.PID)) {
+			continue
 		}
-		if err := os.Remove(filepath.Join(pending, e.Name())); err == nil {
-			removed++
+		path := filepath.Join(pending, e.Name())
+		whole, err := syncIfWhole(path, info.Size(), tmp.Hash)
+		switch {
+		case err != nil:
+		case whole:
+			if os.Rename(path, filepath.Join(pending, tmp.Item)) == nil {
+				res.Recovered++
+			}
+		case tmp.PID == 0 && age <= StaleSingleTempAge:
+		default:
+			if os.Remove(path) == nil {
+				res.Removed++
+			}
 		}
 	}
-	return removed, nil
+	if res.Recovered > 0 {
+		_ = syncDir(pending)
+	}
+	return res, nil
+}
+
+// syncIfWhole reports whether a file has the content hash, and syncs it if so:
+// its writer may have died before its own sync. The file is hashed as a stream,
+// and no further than the size it had when it was listed.
+func syncIfWhole(path string, size int64, hash string) (bool, error) {
+	if size == 0 {
+		return false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, io.LimitReader(f, size)); err != nil {
+		return false, err
+	}
+	if hex.EncodeToString(sum.Sum(nil)) != hash {
+		return false, nil
+	}
+	return true, f.Sync()
+}
+
+// sweepInterval is how often a queue consumer looks for stale temp files.
+const sweepInterval = time.Minute
+
+// Sweeper runs SweepStaleTemps for a queue consumer, at most once per
+// sweepInterval. The consumers are the processes that always run where captures
+// wait: a host whose only writers are hooks has no batch that would sweep.
+type Sweeper struct{ last time.Time }
+
+func (s *Sweeper) Sweep(pending string, logger *slog.Logger) {
+	if time.Since(s.last) < sweepInterval {
+		return
+	}
+	s.last = time.Now()
+	res, err := SweepStaleTemps(pending, StaleTempAge)
+	if err != nil {
+		logger.Warn("sweep stale temp files", "err", err)
+	}
+	if res != (SweepResult{}) {
+		logger.Warn("captures of killed writers settled", "recovered", res.Recovered, "lost", res.Removed)
+	}
 }

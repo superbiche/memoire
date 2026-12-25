@@ -9,7 +9,13 @@
 // phantom work.
 package queuefile
 
-import "strings"
+import (
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
 
 // hashHexLen is the length of the full sha256 hex content hash that ends every
 // queue item name (queuewriter.queueFileNameAt).
@@ -29,7 +35,8 @@ const LiveSuffix = ".live"
 // the forwarder's -status) counts exactly these. Temp artifacts — the
 // queue writer's ".<name>.json.tmp", the readiness probe's
 // ".readiness-probe-*.tmp" — do not match, so a crash-leaked temp can
-// neither be ingested nor become permanent fake backlog (review F3).
+// neither be ingested nor become permanent fake backlog (review F3). What
+// waits under a temp name is counted apart, by Unfinished.
 func IsItem(name string) bool {
 	return strings.HasSuffix(name, ".json")
 }
@@ -67,4 +74,59 @@ func Adapter(name string) (string, bool) {
 		}
 	}
 	return base[first+1 : last], true
+}
+
+// Temp is what the name of a queue writer's temporary file says.
+type Temp struct {
+	Item string // the item name the writer was about to give the file
+	Hash string // sha256 of the whole item, lower-case hex
+	PID  int    // the batch writer's process; 0 in the single-item form
+}
+
+// tempRE matches exactly the two temporary names the queue writer creates: the
+// single-item form ".<item>.tmp" and the batch form ".<item>.tmp.<pid>.<seq>".
+var tempRE = regexp.MustCompile(`^\.([0-9]+-[a-zA-Z0-9._-]+-([0-9a-f]{64})\.json)\.tmp(?:\.([0-9]+)\.[0-9]+)?$`)
+
+// ParseTemp reads a temporary name. The item name carries the hash of the
+// content, so whether such a file is a whole event can be checked without its
+// writer. A pid that is not a number that fits reads as -1.
+func ParseTemp(name string) (Temp, bool) {
+	m := tempRE.FindStringSubmatch(name)
+	if m == nil {
+		return Temp{}, false
+	}
+	t := Temp{Item: m[1], Hash: m[2]}
+	if m[3] != "" {
+		pid, err := strconv.ParseInt(m[3], 10, 32)
+		if err != nil || pid <= 0 {
+			pid = -1
+		}
+		t.PID = int(pid)
+	}
+	return t, true
+}
+
+// unfinishedAfter is the age from which a temporary file is no longer a write in
+// progress: a writer holds one for milliseconds, seconds on a loaded disk.
+const unfinishedAfter = time.Minute
+
+// Unfinished counts the captures that wait under a temporary name because their
+// writer was killed. No consumer picks them until the sweep of the queue writer
+// finishes them, so they are in no depth: every accounting surface reports this
+// count next to the pending one.
+func Unfinished(dir string) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, entry := range entries {
+		if _, ok := ParseTemp(entry.Name()); !ok {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) >= unfinishedAfter {
+			n++
+		}
+	}
+	return n
 }

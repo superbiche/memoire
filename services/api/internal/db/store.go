@@ -390,6 +390,9 @@ type SearchHit struct {
 	// text travels in a sibling, so the redaction and privacy surface is
 	// unchanged.
 	Siblings []ObservationSibling `json:"siblings,omitempty"`
+	// CWD is the directory the capture was made in, attached like Siblings
+	// and to reads that name no project only (AttachCaptureDirs).
+	CWD string `json:"cwd,omitempty"`
 }
 
 // ObservationSibling is a textless pointer to a run-sibling observation.
@@ -2193,7 +2196,7 @@ func (s *Store) Ingest(ctx context.Context, in EventInput) (IngestResult, error)
 	defer tx.Rollback()
 
 	ignorePre, ignoreSuf := insertIgnore(s.engine)
-	_, _ = tx.ExecContext(ctx, `INSERT `+ignorePre+`INTO sessions(session_id, project, client, started_at_epoch, principal_id, meta_json)
+	_, sessionErr := tx.ExecContext(ctx, `INSERT `+ignorePre+`INTO sessions(session_id, project, client, started_at_epoch, principal_id, meta_json)
 		VALUES (?, ?, ?, ?, ?, '{}')`+ignoreSuf, in.SessionID, in.Project, in.SourceAdapter, occurred, principal)
 
 	// RETURNING id works on both engines (SQLite >= 3.35); with the ignore
@@ -2221,6 +2224,11 @@ func (s *Store) Ingest(ctx context.Context, in EventInput) (IngestResult, error)
 		return IngestResult{ID: existingID, ReceivedAtEpoch: received, Duplicate: true}, nil
 	}
 	if err != nil {
+		if sessionErr != nil {
+			// PostgreSQL refuses whatever follows a failed statement: the first
+			// error is the one that says why.
+			err = sessionErr
+		}
 		return IngestResult{}, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT `+ignorePre+`INTO observations(

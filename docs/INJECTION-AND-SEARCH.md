@@ -176,8 +176,14 @@ so no client is named in this repository or in the server's configuration:
   An entry outside such a directory is a group of its own.
 - The keys of a group are its entries' keys, directory names and `.memoire` projects,
   the ids and aliases of the path registry that lie in its directory, and every key
-  made of the client's name and a suffix. A key that a project of no client carries
-  too stays readable.
+  made of the client's name and a suffix.
+- A key from before the current identity rules is the bare name of a folder or a
+  worktree and is in no registry. For such a key, for `scratch`, and for a key that a
+  client and a project of no client both carry, the directory the capture was made in
+  decides (Fibery #4309): inside a client's directory, or in a worktree named after one
+  of its repositories (`<root>/worktrees/<repository>/…`, `<root>/.worktrees/<repository>-<topic>`).
+  A key that only projects of no client carry stays readable, and so does a capture
+  whose directory points to no client.
 - The session's own group comes from its directory, resolved like its captures are
   (`memoire-resolve-project.sh`), so a worktree or a clone counts as its repository.
 - Without a registry there is no group and nothing is left out. When the registry is
@@ -187,8 +193,10 @@ The API side is a plain filter: `exclude_project` (repeatable query parameter) o
 `exclude_projects` (body field) on `/v1/search`, `/v1/context` and `/v1/timeline`,
 each entry a key or a key prefix followed by `*`, case ignored. A direct HTTP client
 gets what it asks for: the rule lives in the MCP server, where the session is known.
-A key left from before the current identity rules, which nothing links to a client,
-is not left out.
+On a read that names no project these routes also send `cwd`, the directory of the
+capture, on each raw hit. The MCP server drops by itself the hits that only the
+directory tells apart, and reads a wider page (at most 200 hits) to fill the limit.
+With an API that sends no `cwd` yet, the key alone decides.
 
 **Memoire's own reads are left out by default** (Fibery #3097). A search echoes the
 text it found, so its capture matches the next search as well as the evidence does.

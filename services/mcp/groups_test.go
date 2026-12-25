@@ -51,6 +51,8 @@ func clientHome(t *testing.T) string {
 			"acme-notes": {"path":"~/dev/acme/notes","tracker":"fibery"},
 			"front":      {"path":"~/dev/globex/front-app","tracker":"ClickUp"},
 			"infra-g":    {"path":"~/dev/globex/infra","tracker":"clickup"},
+			"acme-web":   {"path":"~/dev/acme/web","tracker":"jira"},
+			"globex-web": {"path":"~/dev/globex/web","tracker":"clickup"},
 			"consulting": {"path":"~/dev/src/initech-site","tracker":"fibery","client":"initech"},
 			"shop":       {"path":"~/dev/src/shop","tracker":"clickup"},
 			"tools":      {"path":"~/dev/src/tools","tracker":"fibery"},
@@ -59,7 +61,9 @@ func clientHome(t *testing.T) string {
 		}}`,
 		".agents/memoire-projects.json": `{"projects":{
 			"globex-legacy": {"paths":["~/dev/globex/old-front"],"aliases":["old-front","infra"]},
-			"lab":           {"paths":["~/dev/src/lab"],"aliases":["bench"]}
+			"lab":           {"paths":["~/dev/src/lab"],"aliases":["bench"]},
+			"acme-mirror":   {"paths":["~/dev/acme/mirror-site"],"aliases":["shared-name"]},
+			"globex-mirror": {"paths":["~/dev/globex/globex-site"],"aliases":["shared-name"]}
 		}}`,
 		"dev/globex/front-app/.memoire": "# key\nproject: globex/front \n",
 	})
@@ -69,11 +73,11 @@ func clientHome(t *testing.T) string {
 func TestClientGroupsOwnTheirKeys(t *testing.T) {
 	clientHome(t)
 	load := func() map[string]*clientGroup {
-		groups, err := loadClientGroups()
+		clients, err := loadClientGroups()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return groups
+		return clients.byName
 	}
 	groups := load()
 	owner := func(project string) string {
@@ -95,6 +99,7 @@ func TestClientGroupsOwnTheirKeys(t *testing.T) {
 		"consulting": "initech", "initech-site": "initech", "initech-next": "initech",
 		"shop": "shop", "shop-window": "",
 		"infra-g": "globex", "infra": "", // the operator has an infra too
+		"web": "", "shared-name": "", // two clients carry them: nobody's alone
 		"tools": "", "bare": "", "lab": "", "bench": "", "scratch": "", "acmeology": "",
 	} {
 		if got := owner(project); got != want {
@@ -131,7 +136,7 @@ func TestSessionKnowsItsOwnClient(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, g := range foreignTo(groups, resolveSession(t.Context())) {
+		for _, g := range foreignTo(groups, resolveSession(t.Context())).groups {
 			names = append(names, g.name)
 		}
 		slices.Sort(names)
@@ -186,8 +191,9 @@ func TestSessionKnowsItsOwnClient(t *testing.T) {
 }
 
 // storeServer answers the three topical reads from a fixed list of captures,
-// newest first. With knowsExclusion false it is an API from before the filter.
-func storeServer(t *testing.T, projects []string, knowsExclusion bool) (*apiClient, *int) {
+// newest first, each a project key and, after a space, the directory it was made
+// in. With knowsExclusion false it is an API from before the filter.
+func storeServer(t *testing.T, captures []string, knowsExclusion bool) (*apiClient, *int) {
 	t.Helper()
 	reads := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +212,8 @@ func storeServer(t *testing.T, projects []string, knowsExclusion bool) (*apiClie
 		}
 		var hits []searchHit
 		var lines []string
-		for i, project := range projects {
+		for i, capture := range captures {
+			project, cwd, _ := strings.Cut(capture, " ")
 			out := slices.ContainsFunc(body.ExcludeProjects, func(entry string) bool {
 				prefix, wild := strings.CutSuffix(entry, "*")
 				return entry == project || wild && strings.HasPrefix(project, prefix)
@@ -214,7 +221,7 @@ func storeServer(t *testing.T, projects []string, knowsExclusion bool) (*apiClie
 			if (body.Project != "" && body.Project != project) || (knowsExclusion && out) || len(hits) == body.Limit {
 				continue
 			}
-			hits = append(hits, searchHit{ID: int64(i + 1), Kind: "raw", Project: project, ReviewState: "accepted", Snippet: "found"})
+			hits = append(hits, searchHit{ID: int64(i + 1), Kind: "raw", Project: project, CWD: cwd, ReviewState: "accepted", Snippet: "found"})
 			lines = append(lines, fmt.Sprintf("[%d] %s: found", i+1, project))
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"hits": hits, "context": strings.Join(lines, "\n")})
@@ -263,8 +270,8 @@ func TestUnscopedReadsLeaveOtherClientsOut(t *testing.T) {
 				}
 				acme, tools := filepath.Join(home, "dev/acme/api"), filepath.Join(home, "dev/src/tools")
 
-				// The limit counts what is served when the API can filter.
-				want := map[bool][2]string{true: {"2356", "356"}, false: {"23", "3"}}[knows]
+				// The limit counts what is served, also when the API cannot filter.
+				want := [2]string{"2356", "356"}
 				text := call(acme, map[string]any{})
 				check("acme", text, want[0], "2 of the first 4 hits belong to other clients' projects")
 				if strings.Contains(text, "globex") || !strings.Contains(text, "all_projects=true") {
@@ -298,5 +305,218 @@ func TestUnscopedReadsLeaveOtherClientsOut(t *testing.T) {
 	text := resultText(t, callTool(t, handleSearch(c), map[string]any{"q": "found"}))
 	if !strings.HasPrefix(text, "no observations matched") || !strings.Contains(text, "1 of the first 1 hits") {
 		t.Errorf("an answer emptied by the filter must say so:\n%s", text)
+	}
+}
+
+// A project key from before the current identity rules is a bare folder name that
+// no registry lists, and "scratch" is every directory's: the directory of the
+// capture says whose it is (Fibery #4309).
+func TestTheDirectoryTellsWhoseAnOldKeyIs(t *testing.T) {
+	home := clientHome(t)
+	dev := filepath.Join(home, "dev")
+	resolver := filepath.Join(t.TempDir(), "resolve")
+	if err := os.WriteFile(resolver, []byte("#!/bin/sh\nprintf '%s\\t%s\\n' \"$(basename \"$2\")\" \"$2\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MEMOIRE_RESOLVE_PROJECT", resolver)
+	clients, err := loadClientGroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		session, project, cwd string
+		out                   bool
+	}{
+		{"/src/tools", "shipping", "/acme/old/shipping", true},
+		{"/acme/api", "shipping", "/acme/old/shipping", false}, // the caller's own, old key included
+		{"/globex/infra", "shipping", "/acme/old/shipping", true},
+		{"/src/tools", "shipping", "/src/shipping", false},
+		{"/src/tools", "shipping", "", false}, // an API that sends no directory
+		{"/src/tools", "scratch", "/acme", true},
+		{"/src/tools", "scratch", "/src", false},
+		{"/src/tools", "scratch", "/acmeology/x", false},
+		// A key that a client and the operator both carry.
+		{"/src/infra", "infra", "/globex/infra", true},
+		{"/src/infra", "infra", "/src/infra", false},
+		{"/globex/infra", "infra", "/globex/infra", false},
+		// A key that only the operator carries, whatever the directory.
+		{"/src/tools", "tools", "/acme/api", false},
+		// Worktrees kept beside the repositories.
+		{"/src/tools", "topic", "/worktrees/front-app/topic", true},
+		{"/src/tools", "topic", "/worktrees/acme-api/topic", true}, // by the registry key
+		{"/globex/infra", "topic", "/worktrees/front-app/topic", false},
+		{"/src/tools", "api-fix-2", "/.worktrees/api-fix-2/sub", true},
+		{"/src/tools", "topic", "/worktrees/tools/topic", false},
+		// A repository name that a client and the operator, or two clients, share.
+		{"/src/tools", "topic", "/worktrees/infra/topic", false},
+		{"/src/tools", "topic", "/worktrees/web/topic", true},
+		{"/acme/api", "topic", "/worktrees/web/topic", false},
+		{"/globex/infra", "topic", "/worktrees/web/topic", false},
+		{"/src/tools", "topic", "/src/front-app-topic", false},
+		{"/src/api-mine", "api-mine", "/worktrees/api-mine/topic", false}, // the session's own key
+	} {
+		t.Setenv("CLAUDE_PROJECT_DIR", dev+tc.session)
+		hit := searchHit{Project: tc.project, CWD: tc.cwd}
+		if tc.cwd != "" {
+			hit.CWD = dev + tc.cwd
+		}
+		if got := foreignTo(clients, resolveSession(t.Context())).has(hit); got != tc.out {
+			t.Errorf("a session in %s, %q captured in %q: left out %v, want %v", tc.session, tc.project, tc.cwd, got, tc.out)
+		}
+	}
+}
+
+// A folder name two clients both carry ("web" under ~/dev/acme and ~/dev/globex,
+// or an alias both register) is nobody's by the key alone: it leaves both groups'
+// keys, so no session leaves another client out by it, no session hides its own
+// client's captures behind it, and a hub that sends no directory leaves it out
+// only when every owner is left out (Fibery #4309, review round 1 F1).
+func TestTwoClientsShareAKey(t *testing.T) {
+	home := clientHome(t)
+	dev := filepath.Join(home, "dev")
+	resolver := filepath.Join(t.TempDir(), "resolve")
+	if err := os.WriteFile(resolver, []byte("#!/bin/sh\nprintf '%s\\t%s\\n' \"$(basename \"$2\")\" \"$2\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MEMOIRE_RESOLVE_PROJECT", resolver)
+	clients, err := loadClientGroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"web", "shared-name"} {
+		for name, g := range clients.byName {
+			if g.keys[key] {
+				t.Errorf("group %q still claims the shared key %q", name, key)
+			}
+		}
+		if owners := clients.multi[key]; len(owners) != 2 {
+			t.Errorf("the shared key %q has %d owners, want 2", key, len(owners))
+		}
+	}
+
+	sess := func(dir string) session {
+		t.Setenv("CLAUDE_PROJECT_DIR", dir)
+		return resolveSession(t.Context())
+	}
+	// Failure mode 1: the shared key must not mark globex as the session's own.
+	var names []string
+	for _, g := range foreignTo(clients, sess(dev+"/acme/web")).groups {
+		names = append(names, g.name)
+	}
+	slices.Sort(names)
+	if got := strings.Join(names, ","); got != "globex,initech,shop" {
+		t.Errorf("a session in acme/web whose project key is the shared one leaves out %q, want globex left out too", got)
+	}
+	// The API's exclusion must not carry the shared key: it would filter out the
+	// own client's captures before their directory can tell them apart.
+	f := foreignTo(clients, sess(dev+"/acme/api"))
+	excl := f.exclusions()
+	if slices.Contains(excl, "web") || slices.Contains(excl, "shared-name") {
+		t.Errorf("a shared key is excluded server-side, hiding the own client's captures: %v", excl)
+	}
+	if !slices.Contains(excl, "front") || !slices.Contains(excl, "globex-*") {
+		t.Errorf("the other client's own keys must still be excluded: %v", excl)
+	}
+
+	hit := func(project, cwd string) searchHit {
+		h := searchHit{Project: project}
+		if cwd != "" {
+			h.CWD = dev + cwd
+		}
+		return h
+	}
+	for _, tc := range []struct {
+		session, project, cwd string
+		out                   bool
+	}{
+		// The session of failure mode 1: globex's captures stay filtered.
+		{"/acme/web", "web", "/acme/web", false},        // its own client's, shared key
+		{"/acme/web", "web", "/globex/web", true},       // the other client's, shared key
+		{"/acme/web", "infra-g", "/globex/infra", true}, // the other client's, plain key
+		{"/acme/web", "front", "/globex/front-app", true},
+		// The session of failure mode 2: the shared key hides neither side.
+		{"/acme/api", "web", "/acme/web", false},  // its own client's capture
+		{"/acme/api", "web", "/globex/web", true}, // the other client's capture
+		{"/acme/api", "web", "", false},           // no directory: the own client shares the key
+		{"/acme/api", "shared-name", "", false},   // an alias both clients register
+		// An unrelated session leaves both clients out, directory or not.
+		{"/src/tools", "web", "/acme/web", true},
+		{"/src/tools", "web", "/globex/web", true},
+		{"/src/tools", "web", "", true}, // an old hub sends no directory: every owner is left out
+		// The symmetric session behaves the same.
+		{"/globex/web", "web", "/acme/web", true},
+		{"/globex/web", "web", "/globex/web", false},
+		{"/globex/web", "web", "", false},
+	} {
+		if got := foreignTo(clients, sess(dev+tc.session)).has(hit(tc.project, tc.cwd)); got != tc.out {
+			t.Errorf("a session in %s, %q captured in %q: left out %v, want %v", tc.session, tc.project, tc.cwd, got, tc.out)
+		}
+	}
+
+	// End to end, each failure mode through handleSearch. The stored list carries
+	// globex's plain-key captures, both clients' shared-key captures (one with a
+	// directory, one an old hub would send without), and an acme capture of its
+	// own.
+	stored := []string{
+		"infra-g " + dev + "/globex/infra",
+		"front " + dev + "/globex/front-app",
+		"web " + dev + "/globex/web",
+		"web " + dev + "/acme/web",
+		"acme-api",
+	}
+	serve := func(session string) string {
+		t.Setenv("CLAUDE_PROJECT_DIR", dev+session)
+		c, _ := storeServer(t, stored, true)
+		return resultText(t, callTool(t, handleSearch(c), map[string]any{"q": "found", "limit": float64(4)}))
+	}
+	for _, session := range []string{"/acme/web", "/acme/api"} {
+		text := serve(session)
+		for _, want := range []string{"[4]", "[5]"} { // acme's own captures
+			if !strings.Contains(text, want) {
+				t.Errorf("a session in %s must be served %s:\n%s", session, want, text)
+			}
+		}
+		for _, unwanted := range []string{"[1]", "[2]", "[3]"} { // globex's
+			if strings.Contains(text, unwanted) {
+				t.Errorf("a session in %s must not be served %s:\n%s", session, unwanted, text)
+			}
+		}
+		if !strings.Contains(text, "3 of the first 4 hits") {
+			t.Errorf("a session in %s must count the left-out hits:\n%s", session, text)
+		}
+	}
+}
+
+// Hits that only their directory tells apart cannot be left out by the API: a
+// wider read fills the page.
+func TestAPageKeepsItsLimitWithoutTheOldKeys(t *testing.T) {
+	home := clientHome(t)
+	t.Setenv("CLAUDE_PROJECT_DIR", filepath.Join(home, "dev/src/tools"))
+	old, own := "scratch "+home+"/dev/acme/x", "scratch "+home+"/dev/src/x"
+	for name, tc := range map[string]struct {
+		stored   []string
+		ids      string
+		requests int
+		note     string
+	}{
+		"seen on the first page":  {[]string{old, own, old, own, own, own}, "245", 2, "2 of the first 3 hits"},
+		"seen on the second page": {[]string{"acme-api", own, own, old, own, own}, "235", 3, "1 of the first 3 hits"},
+		"nothing more to read":    {[]string{"acme-api", old, own}, "3", 2, "2 of the first 3 hits"},
+		"nothing left out":        {[]string{own, own, own, old}, "123", 1, ""},
+	} {
+		c, reads := storeServer(t, tc.stored, true)
+		for tool, h := range map[string]toolHandler{"search": handleSearch(c), "timeline": handleTimeline(c), "context": handleContext(c)} {
+			*reads = 0
+			text := resultText(t, callTool(t, h, map[string]any{"q": "found", "limit": float64(3)}))
+			got := ""
+			for i := range tc.stored {
+				if strings.Contains(text, fmt.Sprintf("[%d]", i+1)) {
+					got += fmt.Sprint(i + 1)
+				}
+			}
+			if got != tc.ids || *reads != tc.requests || !strings.Contains(text, tc.note) || (tc.note == "") == strings.Contains(text, "left out") {
+				t.Errorf("%s, %s: served %s in %d requests, want %s in %d and the note %q:\n%s", name, tool, got, *reads, tc.ids, tc.requests, tc.note, text)
+			}
+		}
 	}
 }

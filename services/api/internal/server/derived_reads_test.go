@@ -173,6 +173,34 @@ func TestTopicalReadsLeaveProjectsOut(t *testing.T) {
 	}
 }
 
+// A read that names no project says where each capture was made: an old project
+// key does not tell whose it is (Fibery #4309).
+func TestUnscopedReadsCarryTheCaptureDirectory(t *testing.T) {
+	handler, store := testServer(t, "tok")
+	if _, err := store.Ingest(t.Context(), db.EventInput{
+		Project: "old-tool", SessionID: "s", SourceAdapter: "test", EventType: "note", Text: "quokka",
+		SourceEventID: "dir-1", CWD: "/w/client/old-tool",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const field = `"cwd":"/w/client/old-tool"`
+	for _, rd := range []struct{ method, target, body, scope string }{
+		{http.MethodGet, "/v1/search?q=quokka", "", "&project=old-tool"},
+		{http.MethodPost, "/v1/search", `{"q":"quokka"}`, `,"project":"old-tool"}`},
+		{http.MethodPost, "/v1/context", `{"q":"quokka"}`, `,"project":"old-tool"}`},
+		{http.MethodGet, "/v1/timeline?limit=5", "", "&project=old-tool"},
+	} {
+		assertBodyContains(t, handler, rd.method, rd.target, "tok", rd.body, http.StatusOK, field)
+		if rd.body == "" {
+			rd.target += rd.scope
+		} else {
+			rd.body = strings.TrimSuffix(rd.body, "}") + rd.scope
+		}
+		assertBodyContains(t, handler, rd.method, rd.target, "tok", rd.body, http.StatusOK, "old-tool")
+		assertBodyNotContains(t, handler, rd.method, rd.target, "tok", rd.body, http.StatusOK, field)
+	}
+}
+
 func TestDerivedKindFilterWithoutOptInIsRejected(t *testing.T) {
 	handler, store := testServer(t, "tok")
 	seedL0010(t, store)

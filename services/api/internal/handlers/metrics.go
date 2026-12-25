@@ -186,6 +186,7 @@ func (h Handler) renderMetrics() string {
 	depth, oldestAge := pendingQueueStats(h.cfg.Queue.Pending)
 	gauge("memoire_queue_depth", "Capture-queue items pending drain.", depth)
 	gauge("memoire_queue_failed_depth", "Poison items in the failed queue (memoire:D136 R-3).", int64(failedQueueDepth(h.cfg.Queue.Failed)))
+	gauge("memoire_queue_unfinished_depth", "Captures under a temporary name because their writer was killed; the sweep finishes the whole ones.", int64(queuefile.Unfinished(h.cfg.Queue.Pending)))
 	gauge("memoire_queue_oldest_age_seconds", "Age of the oldest pending queue item; 0 when empty.", oldestAge)
 
 	if n, err := h.store.CountRedactionContractViolations(ctx); err == nil {

@@ -21,6 +21,7 @@ import (
 	"memoire/services/api/internal/buildinfo"
 	"memoire/services/api/internal/config"
 	"memoire/services/api/internal/db"
+	"memoire/services/api/internal/queuefile"
 	"memoire/services/api/internal/queuewriter"
 	"memoire/services/api/internal/redact"
 )
@@ -107,6 +108,7 @@ func (h Handler) Health(w http.ResponseWriter, r *http.Request) {
 		"version":                  buildinfo.Public(),
 		"queue_depth":              queueDepth(h.cfg.Queue.Pending),
 		"queue_failed_depth":       failedQueueDepth(h.cfg.Queue.Failed),
+		"queue_unfinished_depth":   queuefile.Unfinished(h.cfg.Queue.Pending),
 		"oldest_queue_age_seconds": oldestQueueAgeSeconds(h.cfg.Queue.Pending),
 		// null until the exact seed behind HealthStats has landed: a lower
 		// bound must not read as the last write (write-stall checks).
@@ -695,7 +697,7 @@ func (h Handler) Context(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// One attach serves both the hits array and the prompt-ready string.
-	if err := h.store.AttachRunSiblings(r.Context(), hits, filter, db.SiblingsPerHit); err != nil {
+	if err := h.attach(r.Context(), hits, filter); err != nil {
 		h.writeReadError(w, r, err, len(body.Q), filter)
 		return
 	}
@@ -733,7 +735,7 @@ func (h Handler) Timeline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	if err := h.store.AttachRunSiblings(r.Context(), hits, filter, db.SiblingsPerHit); err != nil {
+	if err := h.attach(r.Context(), hits, filter); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -741,6 +743,17 @@ func (h Handler) Timeline(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{"hits": hits, "total": len(hits), "next_cursor": nil}
 	h.attachIdentityAlerts(r, filter.Project, resp)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// attach fills what the search lanes leave empty on a page of hits: the run
+// siblings and, on a read that names no project, the directory of each capture.
+func (h Handler) attach(ctx context.Context, hits []db.SearchHit, filter db.ObservationFilter) error {
+	if filter.Project == "" {
+		if err := h.store.AttachCaptureDirs(ctx, hits); err != nil {
+			return err
+		}
+	}
+	return h.store.AttachRunSiblings(ctx, hits, filter, db.SiblingsPerHit)
 }
 
 // attachIdentityAlerts adds identity_alerts to a project-filtered read
@@ -1211,7 +1224,7 @@ func (h Handler) search(w http.ResponseWriter, r *http.Request, q string, filter
 		h.writeReadError(w, r, err, len(q), filter)
 		return
 	}
-	if err := h.store.AttachRunSiblings(r.Context(), hits, filter, db.SiblingsPerHit); err != nil {
+	if err := h.attach(r.Context(), hits, filter); err != nil {
 		h.writeReadError(w, r, err, len(q), filter)
 		return
 	}
