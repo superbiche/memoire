@@ -25,16 +25,56 @@ import (
 	"memoire/services/api/internal/rawstore"
 )
 
+// eventStore is what the drainer needs of *db.Store.
+type eventStore interface {
+	IsNoOpDuplicate(ctx context.Context, in db.EventInput) (bool, error)
+	Ingest(ctx context.Context, in db.EventInput) (db.IngestResult, error)
+	Audit(ctx context.Context, action, resourceType, resourceID string, details any) error
+}
+
+// Drainer moves queue items into the store. An item goes to failed/, where the
+// TTL deletes it after a while, only for its own content: an envelope that cannot
+// be read as an event, or an event the store refuses. When the store or the disk
+// cannot take an item for another reason (a database restart, a failover, a full
+// disk; see db.Unavailable), the item returns to pending/, the cycle stops and the
+// next one waits longer, up to retryCap. Items that failed this way are tried after
+// the others, each at its own growing interval, so one that keeps failing while the
+// store takes the rest neither blocks the queue nor is lost.
 type Drainer struct {
 	cfg    config.Config
-	store  *db.Store
+	store  eventStore
 	logger *slog.Logger
+	state  *state
+}
 
-	sweeper *queuewriter.Sweeper
+type state struct {
+	sweeper  queuewriter.Sweeper
+	retries  map[string]retry // by item name, for the items now in pending/
+	failures int              // cycles stopped in a row without an item taken
+	resume   time.Time        // no cycle before
+}
+
+type retry struct {
+	tries int
+	due   time.Time
+}
+
+const (
+	retryBase = 2 * time.Second
+	retryCap  = time.Minute
+)
+
+// retryDelay is the wait after the nth failure in a row.
+func retryDelay(n int) time.Duration {
+	d := retryBase
+	for ; n > 1 && d < retryCap; n-- {
+		d *= 2
+	}
+	return min(d, retryCap)
 }
 
 func New(cfg config.Config, store *db.Store, logger *slog.Logger) Drainer {
-	return Drainer{cfg: cfg, store: store, logger: logger, sweeper: &queuewriter.Sweeper{}}
+	return Drainer{cfg: cfg, store: store, logger: logger, state: &state{}}
 }
 
 func (d Drainer) Run(ctx context.Context) {
@@ -160,51 +200,85 @@ func (d Drainer) reconcile(ctx context.Context) {
 }
 
 func (d Drainer) drain(ctx context.Context) {
-	d.sweeper.Sweep(d.cfg.Queue.Pending, d.logger)
+	d.state.sweeper.Sweep(d.cfg.Queue.Pending, d.logger)
+	if time.Now().Before(d.state.resume) {
+		return
+	}
 	entries, err := os.ReadDir(d.cfg.Queue.Pending)
 	if err != nil {
 		d.logger.Warn("read pending queue", "err", err)
 		return
 	}
-	names := make([]string, 0, len(entries))
+	var fresh, again []string
+	retries := map[string]retry{}
 	for _, entry := range entries {
 		// queuefile.IsItem is the shared pick/accounting predicate: what
 		// is drained here is exactly what health//metrics report as
 		// backlog (review 2026-08-03 round-2 N2).
-		if !entry.IsDir() && queuefile.IsItem(entry.Name()) {
-			names = append(names, entry.Name())
+		name := entry.Name()
+		if entry.IsDir() || !queuefile.IsItem(name) {
+			continue
+		}
+		if r, ok := d.state.retries[name]; !ok {
+			fresh = append(fresh, name)
+		} else {
+			retries[name] = r
+			if !time.Now().Before(r.due) {
+				again = append(again, name)
+			}
 		}
 	}
-	sort.Strings(names)
-	for _, name := range names {
+	d.state.retries = retries
+	sort.Strings(fresh)
+	sort.Strings(again)
+	for _, name := range append(fresh, again...) {
 		if ctx.Err() != nil {
 			return
 		}
-		d.process(ctx, name)
+		err := d.process(ctx, name)
+		if err == nil {
+			delete(retries, name)
+			d.state.failures = 0
+			continue
+		}
+		if err := os.Rename(filepath.Join(d.cfg.Queue.Inflight, name), filepath.Join(d.cfg.Queue.Pending, name)); err != nil {
+			d.logger.Warn("requeue item after failure", "file", name, "err", err)
+		}
+		if ctx.Err() != nil {
+			return // this process is stopping: no fault of the store
+		}
+		d.state.failures++
+		tries := retries[name].tries + 1
+		now, wait := time.Now(), retryDelay(d.state.failures)
+		retries[name] = retry{tries: tries, due: now.Add(retryDelay(tries))}
+		d.state.resume = now.Add(wait)
+		d.logger.Warn("event not stored; item kept in pending", "file", name, "err", err, "tries", tries, "next_cycle_in", wait)
+		return
 	}
 }
 
-func (d Drainer) process(ctx context.Context, name string) {
+// process takes one item out of the queue: stored, or set aside in failed/ for
+// its content. It returns an error, with the item in inflight/, when the item
+// could not be handled for a reason that is not its content.
+func (d Drainer) process(ctx context.Context, name string) error {
 	pending := filepath.Join(d.cfg.Queue.Pending, name)
 	inflight := filepath.Join(d.cfg.Queue.Inflight, name)
 	if err := os.Rename(pending, inflight); err != nil {
-		return
+		return nil
 	}
 
 	b, err := os.ReadFile(inflight)
 	if err != nil {
-		d.fail(inflight, name, "read: "+err.Error())
-		return
+		return fmt.Errorf("read: %w", err)
 	}
 	event, err := NormalizeEnvelope(b)
 	if err != nil {
 		// A malformed item keeps its raw custody copy (forensics), as before.
 		if rerr := d.copyRaw(inflight, name); rerr != nil {
-			d.fail(inflight, name, "raw: "+rerr.Error())
-			return
+			return fmt.Errorf("raw: %w", rerr)
 		}
 		d.fail(inflight, name, "envelope: "+err.Error())
-		return
+		return nil
 	}
 	// Operator ruling a65: an exact duplicate — key already stored AND its
 	// session known, so Ingest writes nothing — gets no raw/ copy. First
@@ -214,14 +288,16 @@ func (d Drainer) process(ctx context.Context, name string) {
 	noop, perr := d.store.IsNoOpDuplicate(ctx, event)
 	if perr != nil || !noop {
 		if err := d.copyRaw(inflight, name); err != nil {
-			d.fail(inflight, name, "raw: "+err.Error())
-			return
+			return fmt.Errorf("raw: %w", err)
 		}
 	}
 	res, err := d.store.Ingest(ctx, event)
 	if err != nil {
+		if ctx.Err() != nil || db.Unavailable(err) {
+			return fmt.Errorf("ingest: %w", err)
+		}
 		d.fail(inflight, name, "ingest: "+err.Error())
-		return
+		return nil
 	}
 	if noop && perr == nil && !res.Duplicate {
 		// Cannot happen with one drainer and a quiesced purge; if it does,
@@ -234,6 +310,7 @@ func (d Drainer) process(ctx context.Context, name string) {
 	if err := os.Remove(inflight); err != nil {
 		d.logger.Warn("remove ingested queue file", "file", name, "event_id", res.ID, "err", err)
 	}
+	return nil
 }
 
 func (d Drainer) fail(path, name, reason string) {

@@ -425,6 +425,19 @@ EOB
   hubdown; T=$((NOW + DAY + 3)) run "$d" "${on[@]}" MEMOIRE_API_TOKEN="env-$secret"; cat "$d/out" "$d/err" >> "$d/all"
   [[ "$(wc -l < "$d/curl.argv")" == 4 && -s "$d/notify.log" ]] && ! grep -q "$secret" "$d/all" "$d/curl.argv" "$d/notify.log" "$d/mh/health-state.json" "$d"/sink.in.* \
     && check "hub: the bearer is in no argument, log line, status, state file, toast or sink payload" || fail "hub: bearer leak $(grep -l "$secret" "$d/all" "$d/curl.argv" "$d/notify.log" "$d/mh/health-state.json" "$d"/sink.in.*)"
+
+  d="$(mkenv hubage)"; realcurl "$d"; hubdown; hubup "$d" || return
+  on=(MEMOIRE_BASE_URL="$HUB" DBUS_SESSION_BUS_ADDRESS=unix:path=/x)
+  # events the hub keeps in its queue because its database does not take them
+  hubaged() { printf '{"queue_failed_depth":0,"clock_skew_future_events":0,"oldest_queue_age_seconds":%s}\n' "$2" > "$1/hub.body"; }
+  hubaged "$d" 21599; T=$((NOW + 61)) run "$d" "${on[@]}"
+  [[ $RC == 0 && "$(grep -c 'event=recovered\|event=none' "$d/err")" == 1 ]] && check "hub: a queue whose oldest event is 21599 s old is no alert" || fail "hub: queue age 21599 rc=$RC $(cat "$d/err")"
+  hubaged "$d" 21600; T=$((NOW + 62)) run "$d" "${on[@]}"
+  [[ $RC == 1 && "$(grep -c 'firing=hub_queue_age .*event=change' "$d/err")" == 1 ]] && check "hub: an event the hub could not store for 21600 s warns" || fail "hub: queue age 21600 rc=$RC $(cat "$d/err")"
+  hubsays "$d" 0; T=$((NOW + 63)) run "$d" "${on[@]}"
+  [[ $RC == 1 && "$(grep -c 'firing=hub_queue_age .*event=none' "$d/err")" == 1 ]] && check "hub: a body without the age is not a recovery" || fail "hub: queue age carried rc=$RC $(cat "$d/err")"
+  hubaged "$d" 0; T=$((NOW + 64)) run "$d" "${on[@]}"
+  [[ $RC == 0 && "$(grep -c 'event=recovered' "$d/err")" == 1 ]] && check "hub: an empty hub queue recovers" || fail "hub: queue age recovery rc=$RC $(cat "$d/err")"
 }
 
 # ---- state machine + desktop ---------------------------------------------------------------

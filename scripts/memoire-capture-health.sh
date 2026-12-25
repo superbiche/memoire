@@ -338,8 +338,6 @@ f=0; (( PENDING > 0 && OLDEST_AGE >= BACKLOG_AGE_S )) && f=1
 cond backlog_age "$f" warn "$OLDEST_AGE" "$BACKLOG_AGE_S" "age in seconds of the oldest pending or inflight event"
 f=0; (( FAILED >= 1 )) && f=1
 cond failed_items "$f" warn "$FAILED" 1 "poisoned events in queue/failed"
-f=0; (( STRANDED >= 1 )) && f=1
-cond unfinished_captures "$f" warn "$STRANDED" 1 "captures left under a temporary name by a killed writer for more than $UNFINISHED_S s: nothing finishes them (is the forwarder running?), or the event was cut short"
 # Dead only when nothing is draining: a forwarder that succeeded within the
 # threshold and is still running (a laptop after a resume, retrying) is the
 # ordinary backlog warn. No forwarder status, no success yet, an old success or
@@ -353,6 +351,8 @@ if (( PENDING > 0 && OLDEST_AGE >= DEAD_S )); then
   fi
 fi
 cond transport_dead "$f" critical "$OLDEST_AGE" "$DEAD_S" "the oldest event is older than any healthy gap and the forwarder has not succeeded within it or is not running"
+f=0; (( STRANDED >= 1 )) && f=1
+cond unfinished_captures "$f" warn "$STRANDED" 1 "captures left under a temporary name by a killed writer for more than $UNFINISHED_S s: nothing finishes them (is the forwarder running?), or the event was cut short"
 
 if [[ "$FWD_PRESENT" == true ]]; then
   f=0; (( FWD_FAILS >= FAIL_N )) && f=1
@@ -482,7 +482,7 @@ fi
 
 # Hub: one short GET of /v1/health for both hub checks, fail-open. HUB_WHY says
 # why there is no answer; a count the body does not give as a number is "null".
-HUB_WHY=""; HUB_SKEW=""; HUB_DEPTH=""
+HUB_WHY=""; HUB_SKEW=""; HUB_DEPTH=""; HUB_AGE=""
 hub_get() { # the body on stdout. The bearer travels in a header file, never argv.
   local token file
   token="$(cfg MEMOIRE_API_TOKEN)"
@@ -500,8 +500,8 @@ hub_get() { # the body on stdout. The bearer travels in a header file, never arg
 if [[ -z "$BASE_URL" ]]; then HUB_WHY=no-base-url
 elif ! command -v curl >/dev/null 2>&1; then HUB_WHY=no-curl
 elif [[ "$CLOCK_ON" == 1 || "$HUB_FAILED_ON" == 1 ]]; then
-  IFS=$'\x1f' read -r answered HUB_SKEW HUB_DEPTH < <(hub_get | jq -r 'objects
-    | ["ok", (.clock_skew_future_events, .queue_failed_depth | numbers // null | tostring)] | join("\u001f")' 2>/dev/null)
+  IFS=$'\x1f' read -r answered HUB_SKEW HUB_DEPTH HUB_AGE < <(hub_get | jq -r 'objects
+    | ["ok", (.clock_skew_future_events, .queue_failed_depth, .oldest_queue_age_seconds | numbers // null | tostring)] | join("\u001f")' 2>/dev/null)
   [[ "${answered:-}" == ok ]] || HUB_WHY=unreachable
 fi
 
@@ -543,6 +543,17 @@ else
   # No answer is not a recovery (same rule as the units).
   if [[ "$HUB_WHY" != no-base-url ]] && was_firing hub_failed_age; then
     cond hub_failed_age 1 warn unknown "$LASTING_S" "the hub did not give its queue_failed_depth; carried from the previous run"
+  fi
+fi
+
+# Events the hub cannot store because of its database wait in its queue instead of
+# going to failed: no count above speaks of them, only the age of the oldest one.
+if [[ "$HUB_FAILED_ON" == 1 ]]; then
+  if [[ -z "$HUB_WHY" && "$HUB_AGE" =~ ^[0-9]{1,15}$ ]]; then
+    f=0; (( HUB_AGE >= DEAD_S )) && f=1
+    cond hub_queue_age "$f" warn "$HUB_AGE" "$DEAD_S" "age in seconds of the oldest event in the hub's own queue: the hub accepted it and its database has not taken it"
+  elif [[ "$HUB_WHY" != no-base-url ]] && was_firing hub_queue_age; then
+    cond hub_queue_age 1 warn unknown "$DEAD_S" "the hub did not give the age of its queue; carried from the previous run"
   fi
 fi
 

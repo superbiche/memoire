@@ -171,7 +171,7 @@ exists in the image built from this branch — the current hub image
 
 ## Queue
 
-Pending queue files live under `~/.memoire/queue/pending`. The service atomically renames files into `inflight`, copies them to `~/.memoire/raw/`, validates the envelope, ingests valid events, and removes the inflight file after commit. Failed files move to `failed` with a `.error.json` sidecar. `raw/` is the append-only custody copy; `failed/` is operational state only.
+Pending queue files live under `~/.memoire/queue/pending`. The service atomically renames files into `inflight`, copies them to `~/.memoire/raw/`, validates the envelope, ingests valid events, and removes the inflight file after commit. Files refused for their content move to `failed` with a `.error.json` sidecar. `raw/` is the append-only custody copy; `failed/` is operational state only.
 
 HTTP ingest follows the same internal path:
 
@@ -205,6 +205,19 @@ MEMOIRE_HOME=./tmp/memoire-home \
 ```
 
 The command prints the pending queue file path. Hook producers should prefer this writer over hand-rolled JSON.
+
+### When the database does not take an event
+
+Only the content of an item sends it to `failed`: an envelope that is not an event, or
+one the database refuses (SQLSTATE class 21, 22, 23, 44, 54 or P0, or the SQLite
+equivalents). Any other error is about the connection or the state of the server or the
+disk: connection refused or cut, `08xxx`, `57P01`, `57P03`, a time limit, a read-only
+server (`25006`), too many connections, a full disk, a missing migration. The item then
+returns to `pending`, the drainer stops its cycle and tries again after 2 s, 4 s and so
+on up to a minute. An item that alone keeps failing is tried after the others, at its
+own growing interval, and does not hold them up. `queue_depth` and
+`oldest_queue_age_seconds` on `/v1/health` show what waits, also while the database is
+away; the log line is `event not stored; item kept in pending`, with the error.
 
 ### Captures of a killed writer
 
@@ -2115,8 +2128,8 @@ the value reaches the threshold (`hub_failed_age`: when it exceeds it).
 | `backlog_depth` | pending plus inflight files >= N | warn | `MEMOIRE_INJECT_BACKLOG_MIN` (25) |
 | `backlog_age` | oldest pending or inflight file >= S seconds | warn | `MEMOIRE_INJECT_BACKLOG_AGE_S` (600) |
 | `failed_items` | any item in `queue/failed` (`.error.json` sidecars excluded) | warn | none |
-| `unfinished_captures` | a non-empty capture has been under a temporary name for 1800 s: its writer was killed and nothing finished it, or it was cut short (see "Captures of a killed writer") | warn | none |
 | `transport_dead` | oldest pending or inflight file >= S seconds, and the forwarder has not succeeded within S (or never, or is not running, or there is no forwarder status) | critical | `MEMOIRE_INJECT_TRANSPORT_DEAD_S` (21600) |
+| `unfinished_captures` | a non-empty capture has been under a temporary name for 1800 s: its writer was killed and nothing finished it, or it was cut short (see "Captures of a killed writer") | warn | none |
 | `forward_failures` | `consecutive_failures` in `forward-status.json` >= N | warn | `MEMOIRE_HEALTH_FAIL_N` (10) |
 | `forward_stale` | queue not empty, oldest pending >= grace, and last success older than S (`never` when it never succeeded) | warn | `MEMOIRE_HEALTH_STALE_S` (1800), `MEMOIRE_HEALTH_GRACE_S` (120) |
 | `unit:<name>` | an installed and enabled unit is not active, or a timer has no next elapse while its service is not running (systemd shows no next elapse for the whole run of the triggered service; that reads `active:service-running` and is quiet) | warn | none |
@@ -2124,6 +2137,7 @@ the value reaches the threshold (`hub_failed_age`: when it exceeds it).
 | `home_unwritable` | the state file under `$MEMOIRE_HOME` cannot be written (alert mode only; value = the path, detail = the error); see "State file" below | warn | none |
 | `clock_skew` | hub `/v1/health` `clock_skew_future_events` rose since the previous run (value = the increase) | warn | `MEMOIRE_HEALTH_CLOCK` (1; 0 skips) |
 | `hub_failed_age` | hub `/v1/health` `queue_failed_depth` has been above 0 for more than S seconds (value = seconds since it was first seen above 0) | warn | `MEMOIRE_HEALTH_HUB_FAILED_S` (86400), `MEMOIRE_HEALTH_HUB_FAILED` (1; 0 skips) |
+| `hub_queue_age` | hub `/v1/health` `oldest_queue_age_seconds` >= S: events the hub accepted and its database has not taken | warn | `MEMOIRE_INJECT_TRANSPORT_DEAD_S` (21600), `MEMOIRE_HEALTH_HUB_FAILED` (1; 0 skips) |
 
 The depth, age and dead thresholds are the injector's, under its names. The
 forwarder conditions need `forward-status.json`; on a hub, which has none, they
@@ -2200,6 +2214,10 @@ first time, and so does a run that gets no count (`skipped` then names
 number). A hub that stops answering while the condition fires is not a recovery:
 the condition stays firing with value `unknown`. What to do about the items:
 "Failed-queue TTL" and the hub's `queue/failed/*.error.json`.
+
+`hub_queue_age` is the other half: an event the hub cannot store because of its
+database stays in the hub's queue ("When the database does not take an event") and is in
+no failed count. A hub that stops answering while it fires is not a recovery either.
 
 **Knobs** come from the process environment or `$MEMOIRE_HOME/capture-tick.env`
 (last assignment wins; the file wins over the environment when it carries the
