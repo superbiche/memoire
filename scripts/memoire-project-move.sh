@@ -38,7 +38,8 @@ set -uo pipefail
 #     `.memoire` files further down: those directories are their own projects.
 #     Name such a key with --from-key to move it.
 #   * A derived observation or a run without a session names no directory. It
-#     moves only when every event of its key moves.
+#     moves only when no event stays under its key: every event of the key moves,
+#     or an earlier move or a purge left none.
 #   * project_roots: the roots that are the path or below it.
 #     project_identity_alerts: deleted when either side of the conflict is; after
 #     the move the key has one home less, and capture alerts again if a conflict
@@ -361,6 +362,11 @@ INSERT INTO mv_placed SELECT id, at, new FROM mv_move
 CREATE TEMP TABLE mv_whole AS
   SELECT a.project, min(m.new) AS new, min(m.at) AS at FROM mv_at a LEFT JOIN mv_move m ON m.tab = 'events' AND m.id = a.id
   GROUP BY a.project HAVING count(m.id) = count(*) AND count(DISTINCT m.new) = 1;
+-- A key that has no event left has none that stays either, when one target only can take it.
+INSERT INTO mv_whole
+  SELECT k.project, min(p.new), min(p.i) FROM mv_key k JOIN mv_path p ON p.tree = k.tree
+  WHERE k.project NOT IN (SELECT project FROM mv_at) AND k.project NOT IN (SELECT new FROM mv_path)
+  GROUP BY k.project HAVING count(DISTINCT p.new) = 1;
 
 INSERT INTO mv_move(tab, id, at, new)
   SELECT 'observations', k.id, e.at, e.new FROM observations k JOIN mv_placed e ON e.id = k.event_id WHERE k.project <> e.new ${mine};

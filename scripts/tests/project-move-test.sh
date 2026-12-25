@@ -685,4 +685,33 @@ moves "last place of the key" "$OF_OLD
   fact app/- new-app
   run app/- new-app" 1 --from-path $OLD --to new-app
 
+#     So do those of a key that has no event left at all, as in the PostgreSQL
+#     recipe: a key that is named, twice or not, or one that still has a session
+#     here. A key that nothing ties to the path stays.
+{ derived gone -; derived late -; derived late s-old; derived other -; } | sqlite3 -bail "$SHARED" || fail "keys without events: fixture"
+GONE_ROWS="fact gone/- new-app
+  run gone/- new-app"
+moves "named key without events" "$GONE_ROWS" 0 --from-path $OLD --to new-app --from-key gone
+moves "the same key named twice" "$GONE_ROWS" 0 --from-path $OLD --to new-app --from-key gone --from-key gone
+moves "key without events at home" "$OF_OLD
+  fact app/- new-app
+  run app/- new-app
+  fact late/- new-app
+  run late/- new-app
+  fact late/s-old new-app
+  run late/s-old new-app" 2 --from-path $OLD --to new-app
+
+#     A registry target without events keeps its rows, inside another entry's path
+#     too, and rows that two targets could take stay.
+cat > "$TMP/nested-registry.json" <<JSON
+{"schema":"liaison-memoire-projects/1","projects":{"new-app":{"paths":["$OLD"]}, "gone":{"paths":["$OLD/sub"]}}}
+JSON
+cp "$SHARED" "$TMP/nested.db"
+out="$(move "$TMP/nested.db" --plan "$TMP/nested-registry.json")" || fail "target without events: apply failed: $out"
+settled "target without events" "$out"
+keyed_rows "$TMP/nested.db" > "$TMP/nested.rows"
+[[ "$(grep -c 'gone/- gone$' "$TMP/nested.rows")" -eq 2 ]] || fail "target without events: its rows moved"
+[[ "$(grep -c 'late/s-old new-app$' "$TMP/nested.rows")" -eq 2 && "$(grep -c 'late/- late$' "$TMP/nested.rows")" -eq 2 ]] \
+  || fail "two targets: only the rows with a session have a place"
+
 echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key, trailing slashes, non-normalized registry paths, control characters in paths, shared keys and visiting sessions"
