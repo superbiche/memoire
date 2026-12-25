@@ -269,6 +269,9 @@ class Isolation(unittest.TestCase):
         self.mh = self.work / "memoire"
         for folder in (self.cwd, self.home, self.mh, self.work / "bin"):
             folder.mkdir(parents=True)
+        # `python3` is this test's own interpreter: a version manager's shim
+        # cannot read its config under the scratch home and warns on stderr.
+        (self.work / "bin" / "python3").symlink_to(sys.executable)
         self.marker = self.work / "decoys-that-ran"
         for name in DECOYS:
             (self.cwd / f"{name}.py").write_text(
