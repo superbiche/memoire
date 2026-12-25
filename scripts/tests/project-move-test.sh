@@ -13,7 +13,8 @@ set -euo pipefail
 # already holds rows, refused scopes. Section 10 (Fibery #3582): an alias that
 # is another entry's key. Section 11 (Fibery #3583): observation_usage.
 # Section 12 (Fibery #3584): registry paths with trailing slashes. Section 13
-# (Fibery #3608): registry paths that are not normalized. It NEVER touches the
+# (Fibery #3608): registry paths that are not normalized. Section 14 (Fibery
+# #4114): two projects that share a key and sessions that visit. It NEVER touches the
 # live store — everything lives under mktemp.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -81,30 +82,26 @@ BEFORE="$(snapshot)"
 # 1. from-path component boundary: /home/.../infra matches infra + its srv-one
 #    descendant (2 events) but NOT the sibling /home/.../infrastructure.
 out="$(bash "$SCRIPT" --db "$DB" --from-path /home/ops/dev/alpha/infra --to personal-infra)"
-grep -q 'events        (cwd component-boundary match) : 2' <<<"$out" \
-  || fail "from-path infra: expected 2 boundary-matched events"
-grep -q "SET project='personal-infra'" <<<"$out" || fail "from-path: missing events UPDATE"
-# infra derivation value is ambiguous (also under client-a) -> refused
-grep -q "value 'infra' .* REFUSED" <<<"$out" || fail "from-path: infra derivation should be refused as ambiguous"
+grep -qE '^ +events +: 2$' <<<"$out" || fail "from-path infra: expected 2 boundary-matched events"
+grep -qE "^ +from keys +: 'infra' \(2\)$" <<<"$out" || fail "from-path infra: the old key must be named"
+grep -q "^UPDATE events SET project = " <<<"$out" || fail "from-path: missing events UPDATE"
 
-# 2. from-path app-one fold: app-one + app-one-alt sessions, both derivation values
-#    unambiguous here -> re-keyed together.
+# 2. from-path app-one fold: the app-one and app-one-alt sessions, with the run
+#    of each.
 out="$(bash "$SCRIPT" --db "$DB" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)"
-grep -q 'observations  (via session_id join)          : 2' <<<"$out" || fail "app-one fold: expected 2 observations"
-grep -q "UPDATE derivation_runs SET project='personal-app-one' WHERE project IN ('app-one','app-one-alt')" <<<"$out" \
-  || fail "app-one fold: expected app-one+app-one-alt derivation re-key"
+grep -qE '^ +observations +: 2$' <<<"$out" || fail "app-one fold: expected 2 observations"
+grep -qE '^ +derivation_runs +: 2$' <<<"$out" || fail "app-one fold: expected the runs of app-one and app-one-alt"
 
 # 3. plan mode: shared display 'infra' is refused across entries; unique alias
 #    'app-one-alt' IS re-keyable by value.
 out="$(bash "$SCRIPT" --db "$DB" --plan "$REG")"
 grep -q 'NOT re-keyable by value: .*infra' <<<"$out" || fail "plan: infra should be flagged cross-entry ambiguous"
-grep -qE "derivation_runs \(by project value[^)]*'app-one-alt'" <<<"$out" || fail "plan: app-one-alt alias should be re-keyable by value"
+grep -qF "INSERT INTO mv_alias VALUES (('app-one'), ('personal-app-one')), (('app-one-alt'), ('personal-app-one'));" <<<"$out" || fail "plan: app-one-alt alias should be re-keyable by value"
 
 # 3b. plan mode longest-prefix-wins (review FIX 1 regression): with a nested
 #     prefix whose entry id sorts alphabetically BEFORE the broad entry
-#     (aa-srv-one-apps < zz-personal-infra), the emitted SQL must still order the
-#     broad UPDATE first and the nested UPDATE last, so the specific prefix
-#     re-claims its rows instead of being clobbered by the broad one.
+#     (aa-srv-one-apps < zz-personal-infra), the specific prefix must get its rows
+#     instead of being clobbered by the broad one.
 NESTREG="$TMP/nested-registry.json"
 cat > "$NESTREG" <<'JSON'
 {
@@ -115,12 +112,10 @@ cat > "$NESTREG" <<'JSON'
   }
 }
 JSON
-out="$(bash "$SCRIPT" --db "$DB" --plan "$NESTREG")"
-broad_line="$(grep -n "UPDATE events SET project='zz-personal-infra'" <<<"$out" | head -1 | cut -d: -f1)"
-nested_line="$(grep -n "UPDATE events SET project='aa-srv-one-apps'" <<<"$out" | head -1 | cut -d: -f1)"
-[[ -n "$broad_line" && -n "$nested_line" ]] || fail "nested plan: expected both UPDATE previews"
-[[ "$broad_line" -lt "$nested_line" ]] \
-  || fail "nested plan: broad prefix UPDATE must precede nested prefix UPDATE (longest prefix wins)"
+cp "$DB" "$TMP/nested.db"
+MEMOIRE_PROJECT_MOVE_APPLY=yes bash "$SCRIPT" --db "$TMP/nested.db" --plan "$NESTREG" --apply >/dev/null || fail "nested plan: apply failed"
+got="$(sqlite3 "$TMP/nested.db" "SELECT idempotency_key||'|'||project FROM events WHERE idempotency_key IN ('e1','e2','e3') ORDER BY 1;" | tr '\n' ';')"
+[[ "$got" == "e1|zz-personal-infra;e2|aa-srv-one-apps;e3|infra;" ]] || fail "nested plan: the longest prefix must win: $got"
 
 # 4. apply double-gate: --apply without the env var must refuse, exit non-zero,
 #    and write nothing.
@@ -131,26 +126,24 @@ fi
 # 5. dry-runs must not have mutated the DB.
 [[ "$(snapshot)" == "$BEFORE" ]] || fail "dry-runs mutated the DB (must be read-only)"
 
-# 6. Schema 0010 identity tables ride the value re-key (review 2026-07-18):
-#    the app-one fold plan must preview the identity SQL...
+# 6. Schema 0010 identity tables (review 2026-07-18): the app-one fold must
+#    preview them...
 out="$(bash "$SCRIPT" --db "$DB" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)"
-grep -q "UPDATE OR IGNORE project_roots SET project='personal-app-one'" <<<"$out" \
-  || fail "identity plan: expected project_roots merge preview"
-grep -q "DELETE FROM project_identity_alerts WHERE project IN" <<<"$out" \
+grep -qE '^ +project_roots +: 1 \(0 dropped' <<<"$out" || fail "identity plan: expected project_roots merge preview"
+grep -qE '^ +project_identity_alerts +: 1 \(dropped\)$' <<<"$out" \
   || fail "identity plan: expected stale alert deletion preview"
 
-#    ...and a gated apply on a throwaway copy must merge roots (PK collision
-#    dropped, not duplicated) and drop the old key's alerts.
+#    ...and a gated apply on a throwaway copy must move the root of the path,
+#    leave the root of another place under its key, and drop the alert that has
+#    the path on one side.
 APPLY_DB="$TMP/apply.db"
 cp "$DB" "$APPLY_DB"
 MEMOIRE_PROJECT_MOVE_APPLY=yes bash "$SCRIPT" --db "$APPLY_DB" \
   --from-path /home/ops/dev/alpha/app-one --to personal-app-one --apply >/dev/null \
   || fail "gated apply failed"
-roots="$(sqlite3 "$APPLY_DB" "SELECT project||'|'||root FROM project_roots ORDER BY root;" | tr '\n' ';')"
-[[ "$roots" == "personal-app-one|/home/ops/dev/alpha/app-one;personal-app-one|/home/ops/old/app-one;" ]] \
+roots="$(sqlite3 "$APPLY_DB" "SELECT project||'|'||root FROM project_roots ORDER BY root, project;" | tr '\n' ';')"
+[[ "$roots" == "personal-app-one|/home/ops/dev/alpha/app-one;app-one|/home/ops/old/app-one;personal-app-one|/home/ops/old/app-one;" ]] \
   || fail "identity apply: roots wrong after move: $roots"
-n_old="$(sqlite3 "$APPLY_DB" "SELECT count(*) FROM project_roots WHERE project='app-one';")"
-[[ "$n_old" == "0" ]] || fail "identity apply: old-key roots must be gone, got $n_old"
 n_alerts="$(sqlite3 "$APPLY_DB" "SELECT count(*) FROM project_identity_alerts;")"
 [[ "$n_alerts" == "0" ]] || fail "identity apply: stale alerts must be dropped, got $n_alerts"
 
@@ -170,7 +163,7 @@ move() { # <db> <args...>: a gated apply
 # The fixture above stops at schema 0010: no derive_intents, nothing emitted.
 out="$(bash "$SCRIPT" --db "$DB" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)"
 grep -q 'derive_intents : no such table' <<<"$out" || fail "pre-0013 store: the skipped step must be reported"
-if grep -qE '(INTO|FROM) derive_intents' <<<"$out"; then fail "pre-0013 store: derive_intents SQL emitted"; fi
+if grep -qE '(INTO|FROM|UPDATE) derive_intents' <<<"$out"; then fail "pre-0013 store: derive_intents SQL emitted"; fi
 
 # The same rows in a fully migrated store (a migration without a
 # schema_version seed is a sketch the service never applies).
@@ -205,13 +198,14 @@ SQL
 INTENT_ROWS="SELECT project,session_id,first_notified_epoch,last_notified_epoch,notify_count,ifnull(completed_at_epoch,'NULL'),ifnull(completed_run_id,'NULL'),ifnull(latency_seconds,'NULL') FROM derive_intents ORDER BY session_id,project;"
 intents_before="$(q "$INTENTS" "$INTENT_ROWS")"
 out="$(bash "$SCRIPT" --db "$INTENTS" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)"
-grep -qF 'derive_intents (via session_id join)         : 4 (2 dropped' <<<"$out" || fail "intents dry-run: expected 4 rows, 2 dropped"
+grep -qE '^ +derive_intents +: 4 \(2 dropped' <<<"$out" || fail "intents dry-run: expected 4 rows, 2 dropped"
 check "intents dry-run must not write" "$intents_before" "$(q "$INTENTS" "$INTENT_ROWS")"
 out="$(move "$INTENTS" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "intents apply failed (PK conflict?)"
 check "intents after the fold" \
   "app-one|s_elsewhere|40|41|1|NULL|NULL|NULL;personal-app-one|s_hermie|21|22|1|23|run-target|2;personal-app-one|s_pherm|10|11|2|NULL|NULL|NULL;infrastructure|s_sib|50|51|1|NULL|NULL|NULL;personal-app-one|s_two|30|35|5|36|run-latest|6;" \
   "$(q "$INTENTS" "$INTENT_ROWS")"
-grep -qF 'residual mis-keyed derive_intents of its sessions: 0 (expect 0)' <<<"$out" || fail "intents apply: residual check missing or not 0"
+settled() { grep -qF 'rows the same command would still move: 0 (expect 0' <<<"$2" || fail "$1: re-check missing or not 0"; }
+settled "intents apply" "$out"
 
 # 8. The target id among the matched rows: its own roots and alerts survive,
 #    the old key's are merged and dropped as before.
@@ -226,25 +220,26 @@ INSERT INTO project_roots(project,root,source,first_seen_epoch,last_seen_epoch) 
 INSERT INTO project_identity_alerts(project,root,known_root,source,first_seen_epoch,last_seen_epoch,event_count) VALUES
  ('personal-app-one','/home/ops/target/unknown','/home/ops/target/only','basename',810,811,7);
 SQL
-ROOT_ROWS="SELECT project,root,source,first_seen_epoch,last_seen_epoch FROM project_roots ORDER BY root;"
+ROOT_ROWS="SELECT project,root,source,first_seen_epoch,last_seen_epoch FROM project_roots ORDER BY root,project;"
 ALERT_ROWS="SELECT project,root,known_root,source,first_seen_epoch,last_seen_epoch,event_count FROM project_identity_alerts ORDER BY project,root;"
 WANT_ROOTS="personal-app-one|/home/ops/dev/alpha/app-one|basename|1002|1002;personal-app-one|/home/ops/old/app-one|registry|900|900;personal-app-one|/home/ops/target/only|registry|800|801;"
+# --from-path leaves the root of another place under the old key; a plan that
+# lists the old key as an alias merges it, and the target's own row wins.
+WANT_PATH_ROOTS="${WANT_ROOTS/personal-app-one|\/home\/ops\/old/app-one|\/home\/ops\/old\/app-one|basename|1002|1002;personal-app-one|\/home\/ops\/old}"
 WANT_ALERTS="personal-app-one|/home/ops/target/unknown|/home/ops/target/only|basename|810|811|7;"
 cp "$HELD" "$TMP/held-path.db"
 check "fixture: the target must be among the matched rows" "app-one;app-one-alt;personal-app-one;" \
   "$(q "$HELD" "SELECT DISTINCT project FROM events WHERE cwd LIKE '/home/ops/dev/alpha/app-one%' ORDER BY project;")"
 out="$(move "$TMP/held-path.db" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "held target apply failed"
-if grep -E '^DELETE FROM project_|^UPDATE OR IGNORE' <<<"$out" | grep -qE "IN \([^)]*'personal-app-one'"; then
-  fail "held target: the target id is in a value list"
-fi
-check "held target: roots" "$WANT_ROOTS" "$(q "$TMP/held-path.db" "$ROOT_ROWS")"
+check "held target: roots" "$WANT_PATH_ROOTS" "$(q "$TMP/held-path.db" "$ROOT_ROWS")"
 check "held target: alerts" "$WANT_ALERTS" "$(q "$TMP/held-path.db" "$ALERT_ROWS")"
 check "held target: derivation runs" "dr4|personal-app-one;dr5|personal-app-one;" \
   "$(q "$TMP/held-path.db" "SELECT id,project FROM derivation_runs ORDER BY id;")"
+settled "held target" "$out"
 
 #    A second run of the same fold finds only the target: nothing to change.
 out="$(move "$TMP/held-path.db" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "repeated fold failed"
-check "repeated fold: roots" "$WANT_ROOTS" "$(q "$TMP/held-path.db" "$ROOT_ROWS")"
+check "repeated fold: roots" "$WANT_PATH_ROOTS" "$(q "$TMP/held-path.db" "$ROOT_ROWS")"
 check "repeated fold: alerts" "$WANT_ALERTS" "$(q "$TMP/held-path.db" "$ALERT_ROWS")"
 
 #    Plan mode: an entry without `display` lists its own key as a value.
@@ -285,7 +280,7 @@ done
 #    Two components are enough, and trailing slashes do not count.
 for scope in /home/ops /home/ops/ /home/ops//; do
   out="$(bash "$SCRIPT" --db "$REFUSED" --from-path "$scope" --to personal-app-one)" || fail "scope '$scope' must be accepted"
-  grep -q 'events        (cwd component-boundary match) : 6' <<<"$out" || fail "scope '$scope': expected the 6 fixture events"
+  grep -qE '^ +events +: 6$' <<<"$out" || fail "scope '$scope': expected the 6 fixture events"
 done
 
 # --- Fibery #3582 ----------------------------------------------------------
@@ -320,9 +315,8 @@ alias_case() { # <label> <alpha fields> <beta fields>
   grep -qE 'NOT re-keyable by value: beta$' <<<"$out" || fail "$label: 'beta' must be reported as ambiguous"
   grep -q "value 'beta' -> 'alpha' REFUSED" <<<"$out" || fail "$label: the refusal must name the alias and its entry"
   if grep -q '^WARNINGS: none' <<<"$out"; then fail "$label: plan reports no warning"; fi
-  if grep -E "^(UPDATE|DELETE)" <<<"$out" | grep -qE "project IN \([^)]*'beta'"; then
-    fail "$label: 'beta' is in a value list"
-  fi
+  grep -q "^INSERT INTO mv_alias VALUES .*'alpha-old'" <<<"$out" || fail "$label: 'alpha-old' must be re-keyed by value"
+  if grep "^INSERT INTO mv_alias" <<<"$out" | grep -qF "('beta'), "; then fail "$label: 'beta' is re-keyed by value"; fi
   move "$db" --plan "$reg" >/dev/null || fail "$label: apply failed"
   # beta keeps its own rows; the unambiguous alias of alpha still moves.
   check "$label: roots" "beta|/home/ops/dev/beta|registry|700|701;alpha|/home/ops/old/alpha|basename|702|703;" "$(q "$db" "$ROOT_ROWS")"
@@ -369,12 +363,12 @@ WANT_USAGE="1|2|101|s_pherm|personal-app-one|used|it's why|1010;2|1|101|s_pherm|
 usage_before="$(q "$USAGE" "$USAGE_ROWS")"
 out="$(bash "$SCRIPT" --db "$USAGE" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)"
 grep -qE '^ +observation_usage .*: 4$' <<<"$out" || fail "usage dry-run: expected 4 verdicts to move"
-grep -q "^UPDATE observation_usage SET project='personal-app-one'" <<<"$out" || fail "usage dry-run: missing SQL preview"
+grep -q "^UPDATE observation_usage SET project = " <<<"$out" || fail "usage dry-run: missing SQL preview"
 check "usage dry-run must not write" "$usage_before" "$(q "$USAGE" "$USAGE_ROWS")"
 cp "$USAGE" "$TMP/usage-path.db"
 out="$(move "$TMP/usage-path.db" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "usage apply failed"
 check "usage after the fold" "$WANT_USAGE" "$(q "$TMP/usage-path.db" "$USAGE_ROWS")"
-grep -qF 'residual mis-keyed observation_usage of its events: 0 (expect 0)' <<<"$out" || fail "usage apply: residual check missing or not 0"
+settled "usage apply" "$out"
 out="$(move "$TMP/usage-path.db" --from-path /home/ops/dev/alpha/app-one --to personal-app-one)" || fail "repeated usage fold failed"
 grep -qE '^ +observation_usage .*: 0$' <<<"$out" || fail "repeated usage fold: nothing should be left to move"
 check "repeated usage fold" "$WANT_USAGE" "$(q "$TMP/usage-path.db" "$USAGE_ROWS")"
@@ -406,7 +400,7 @@ sqlite3 "$TMP/pre-usage-18.db" "DROP TABLE observation_usage;"
 for old in "$TMP/pre-usage-10.db" "$TMP/pre-usage-18.db"; do
   out="$(move "$old" --from-path /home/ops/dev/alpha/app-one --to personal-app-one 2>&1)" || fail "${old##*/}: fold failed: $out"
   grep -q 'observation_usage : no such table' <<<"$out" || fail "${old##*/}: the skipped step must be reported"
-  if grep -qE '(UPDATE|FROM) observation_usage|Error|residual mis-keyed observation_usage' <<<"$out"; then fail "${old##*/}: observation_usage was queried"; fi
+  if grep -qE '(UPDATE|FROM) observation_usage|Error' <<<"$out"; then fail "${old##*/}: observation_usage was queried"; fi
   check "${old##*/}: events" "2;" "$(q "$old" "SELECT count(*) FROM events WHERE project='personal-app-one';")"
 done
 
@@ -564,4 +558,131 @@ move "$TMP/ctl-path.db" --from-path $'/srv/foo\n' --to moved >/dev/null || fail 
 check "trailing newline: --from-path takes its own events only" \
   "c0|old;c1|old;c2|old;c3|old;c4|moved;c5|old;c6|old;" "$(q "$TMP/ctl-path.db" "$C_KEYED")"
 
-echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key, trailing slashes, non-normalized registry paths, control characters in paths"
+# --- Fibery #4114 ----------------------------------------------------------
+
+# 14. A move takes the rows of the moved project only. Two projects have the key
+#     `app` (OLD and OTHER), and sessions of OTHER and of `third` visit OLD.
+OLD=/srv/w/old/app OTHER=/srv/w/client/app THIRD=/srv/w/third
+SHARED="$TMP/shared.db"
+cp "$FULL" "$SHARED"
+for t in events sessions observations derivation_runs project_roots project_identity_alerts; do
+  sqlite3 "$SHARED" "DELETE FROM $t;"
+done
+ev() { # <id> <session> <key> <cwd> <recorded root, or -> [<source>]: an event, its session, raw observation and verdict
+  local payload='{}'
+  [[ "$5" == - ]] || payload="$(printf '{"memoire_project_root":"%s","memoire_project_source":"%s"}' "$5" "${6:-basename}")"
+  cat <<SQL
+INSERT OR IGNORE INTO sessions(session_id,project,client,started_at_epoch) VALUES ('$2','$3','cc',1);
+INSERT INTO events(id,idempotency_key,session_id,project,source_adapter,event_type,cwd,payload_json,occurred_at_epoch,received_at_epoch) VALUES ($1,'w$1','$2','$3','cc','x','$4','$payload',1,1);
+INSERT INTO observations(id,event_id,project,session_id,kind,text,occurred_at_epoch,created_at_epoch) VALUES ($1,$1,'$3','$2','raw','$1',1,1);
+INSERT INTO observation_usage(observation_id,event_id,session_id,project,verdict,occurred_at_epoch) VALUES ($1,$1,'$2','$3','used',1);
+SQL
+}
+derived() { # <key> <session, or -> : a fact, a run and an intent
+  local s="'$2'"; [[ "$2" != - ]] || s=NULL
+  cat <<SQL
+INSERT INTO observations(project,session_id,kind,text,occurred_at_epoch,created_at_epoch) VALUES ('$1',$s,'fact','$1/$2',1,1);
+INSERT INTO derivation_runs(id,project,session_id,provider,data_boundary,derivation_version,input_hash,window_start_epoch,window_end_epoch,status,created_at_epoch) VALUES ('$1/$2','$1',$s,'rules','local','1','$1/$2',1,1,'done',1);
+SQL
+  [[ "$2" == - ]] || echo "INSERT INTO derive_intents(project,session_id,first_notified_epoch,last_notified_epoch) VALUES ('$1','$2',1,1);"
+}
+{
+  ev 1 s-old app $OLD $OLD
+  ev 2 s-old app /tmp/elsewhere $OLD              # roamed out of OLD: still OLD's
+  ev 3 s-other app $OTHER $OTHER
+  ev 4 s-other app $OLD/src $OTHER                # the same key, but only visits OLD
+  ev 5 s-third third $THIRD $THIRD
+  ev 6 s-third third $OLD $THIRD                  # another key that only visits OLD
+  ev 7 s-plain third $THIRD -
+  ev 8 s-plain third $OLD -                       # the same from an older adapter
+  ev 9 s-both third $THIRD $THIRD
+  ev 10 s-both app $OLD $OLD                      # one session, a part for each project
+  ev 11 s-sub sub $OLD/sub $OLD/sub memoire-file  # a project of its own inside OLD
+  ev 12 s-lib app $OLD/lib $OLD/lib memoire-file  # the key of OLD again, further down
+  for pair in "app s-old" "app s-other" "third s-third" "third s-plain" "third s-both" "app s-both" "sub s-sub" "app s-lib" "app -"; do
+    derived "${pair% *}" "${pair#* }"
+  done
+  cat <<SQL
+INSERT INTO project_roots VALUES ('app','$OLD','basename',1,1), ('app','$OTHER','basename',1,1), ('third','$THIRD','basename',1,1), ('sub','$OLD/sub','memoire-file',1,1);
+INSERT INTO project_identity_alerts VALUES ('app','$OTHER','$OLD','basename',1,1,1), ('third','/srv/w/copy','$THIRD','basename',1,1,1), ('sub','$OLD/sub','/srv/w/sub','memoire-file',1,1,1);
+SQL
+} | sqlite3 -bail "$SHARED" || fail "shared store: fixture"
+
+keyed_rows() { # <db>: "<table> <row> <key>", one row per line
+  sqlite3 -separator ' ' "$1" "SELECT 'event', id, project FROM events
+    UNION ALL SELECT kind, text, project FROM observations UNION ALL SELECT 'verdict', event_id, project FROM observation_usage
+    UNION ALL SELECT 'session', session_id, project FROM sessions UNION ALL SELECT 'run', id, project FROM derivation_runs
+    UNION ALL SELECT 'intent', session_id || '/' || (first_notified_epoch), project FROM derive_intents
+    UNION ALL SELECT 'root', root, project FROM project_roots UNION ALL SELECT 'alert', root, project FROM project_identity_alerts" | LC_ALL=C sort
+}
+moves() { # <label> <want: rows as they are after the move> <rows dropped> <args...>; sets out
+  local label="$1" want="$2" dropped="$3" db="$TMP/shared-run.db" left; shift 3
+  cp "$SHARED" "$db"
+  out="$(move "$db" "$@")" || fail "$label: apply failed: $out"
+  diff <(sed '/^$/d; s/^ *//' <<<"$want" | LC_ALL=C sort) <(LC_ALL=C comm -13 <(keyed_rows "$SHARED") <(keyed_rows "$db")) >&2 \
+    || fail "$label: other rows moved (< wanted, > got)"
+  left=$(( $(keyed_rows "$SHARED" | wc -l) - $(keyed_rows "$db" | wc -l) ))
+  [[ "$left" -eq "$dropped" ]] || fail "$label: $left row(s) dropped, want $dropped"
+  settled "$label" "$out"
+}
+says() { grep -qE -- "$2" <<<"$out" || fail "$1: the report must say: $2"; }
+follow() { # <key> <event>...: an event with its raw observation and verdict
+  local key="$1" id; shift
+  for id in "$@"; do printf 'event %s %s\nraw %s %s\nverdict %s %s\n' "$id" "$key" "$id" "$key" "$id" "$key"; done
+}
+OF_OLD="$(follow new-app 1 2 10 12)
+  session s-old new-app
+  session s-lib new-app
+  fact app/s-old new-app
+  fact app/s-both new-app
+  fact app/s-lib new-app
+  run app/s-old new-app
+  run app/s-both new-app
+  run app/s-lib new-app
+  intent s-old/1 new-app
+  intent s-both/1 new-app
+  intent s-lib/1 new-app
+  root $OLD new-app"
+moves "shared store" "$OF_OLD" 1 --from-path $OLD --to new-app
+says "shared store" "^ +from keys +: 'app' \(4\)$"
+says "shared store" "^ +left +: key 'third', 2 event\(s\): no session of it began here$"
+says "shared store" "^ +left +: key 'sub', 1 event\(s\): its own .memoire is further down$"
+says "shared store" "key 'app': 2 derived observation\(s\) or run\(s\) without a session stay"
+moves "shared store, --from-key app" "$OF_OLD" 1 --from-path $OLD --to new-app --from-key app
+
+#     A key that is named moves although it is not at home: a nested project, and
+#     the visit that has no recorded root. Its sessions stay where they began.
+moves "--from-key sub" "$(follow new-sub 11)
+  session s-sub new-sub
+  fact sub/s-sub new-sub
+  run sub/s-sub new-sub
+  intent s-sub/1 new-sub
+  root $OLD/sub new-sub" 1 --from-path $OLD --to new-sub --from-key sub
+moves "--from-key third" "$(follow new-app 8)" 0 --from-path $OLD --to new-app --from-key third
+for args in "--from-key new-app" "--from-key"; do
+  # shellcheck disable=SC2086 # two words
+  bash "$SCRIPT" --db "$SHARED" --from-path $OLD --to new-app $args >/dev/null 2>&1 && fail "$args must be refused"
+done
+bash "$SCRIPT" --db "$SHARED" --plan "$REG" --from-key app >/dev/null 2>&1 && fail "--plan with --from-key must be refused"
+
+#     A registry splits the shared key. The scratch entry does not take the event
+#     that roamed into /tmp, and rows without a session stay: they name no place.
+cat > "$TMP/shared-registry.json" <<JSON
+{"schema":"liaison-memoire-projects/1","projects":{
+  "new-app":{"display":"app","paths":["$OLD"]}, "client-app":{"display":"app","paths":["$OTHER"]}, "tmp":{"scratch":true,"paths":["/tmp"]}}}
+JSON
+moves "shared store, plan" "$OF_OLD
+$(follow client-app 3 4)
+  session s-other client-app
+  fact app/s-other client-app
+  run app/s-other client-app
+  intent s-other/1 client-app
+  root $OTHER client-app" 1 --plan "$TMP/shared-registry.json"
+
+#     Once no other event has the key, the rows without a session follow.
+sqlite3 "$SHARED" "DELETE FROM observation_usage WHERE event_id IN (3,4); DELETE FROM observations WHERE event_id IN (3,4); DELETE FROM events WHERE id IN (3,4);"
+moves "last place of the key" "$OF_OLD
+  fact app/- new-app
+  run app/- new-app" 1 --from-path $OLD --to new-app
+
+echo "PASS: memoire-project-move dry-run, fold, plan-ambiguity, apply-gate, read-only invariant, identity re-key, derive_intents re-key, held target, refused scopes, alias/key collisions, observation_usage re-key, trailing slashes, non-normalized registry paths, control characters in paths, shared keys and visiting sessions"
