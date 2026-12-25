@@ -23,6 +23,11 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# The fixtures' Git config is the test's own. A host that signs commits asks for
+# a key at each fixture commit, and its hooks or URL rewrites change what the
+# resolver reads.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
 # The walk-up climbs to /; a stray .memoire FILE above $TMP would poison
 # expectations. Fail loudly rather than mysteriously.
 d="$TMP"

@@ -37,6 +37,10 @@ func clientHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// The fixtures' Git config is the test's own: the host's signing or hooks,
+	// wherever it sets them, do not reach the fixture commits.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	for _, name := range []string{"LIAISON_PROJECTS_REGISTRY", "MEMOIRE_PROJECTS_REGISTRY", "MEMOIRE_KEY_PREFIXES", "MEMOIRE_CWD", "MEMOIRE_PROJECT", "CLAUDE_PROJECT_DIR"} {
 		t.Setenv(name, "")
 	}
