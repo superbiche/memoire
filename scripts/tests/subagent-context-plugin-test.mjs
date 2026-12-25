@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
+import { onClock } from "./test-clock.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const pluginPath = process.env.MEMOIRE_PLUGIN_PATH
@@ -377,13 +378,15 @@ setEnvFile("MEMOIRE_SUBAGENT_CONTEXT=on\n");
   };
   const client = mkClient({ sessions: sessions(), messages: { ses_parent: big } });
   const hook = await makeHook({ client, timeline: "TIMELINE-BLOCK" });
-  const t0 = Date.now();
+  // The cost is the CPU time of this process, which does not count the time it waits for a loaded host.
+  const cpu = process.cpuUsage();
   const o = out();
-  await hook(childInput(), o);
-  const ms = Date.now() - t0;
+  const { waited } = await onClock(() => hook(childInput(), o));
+  const { user, system } = process.cpuUsage(cpu);
+  const ms = Math.round((user + system) / 1000);
   const text = parentPart(o)[0]?.text ?? "";
   check(asked === 201, "B9f: the fetch asked for 201 messages (page + 1), not the whole history");
-  check(ms < 5000, `B9f: large history stays inside the injector deadline (${ms} ms)`);
+  check(ms < 5000 && waited === 0, `B9f: large history stays inside the injector deadline (${ms} ms of CPU, ${waited} ms of waiting)`);
   check(text.includes(`answer ${N - 1} `) || text.includes(`answer ${N - 2} `), "B9f: the block is built from the newest messages");
   check(!text.includes("answer 1 ") && !text.includes("prompt 0"), "B9f: nothing from the far past");
   check(text.includes("or more earlier entries omitted)"), "B9f: a full page means older entries were not read");
@@ -581,10 +584,9 @@ setEnvFile("MEMOIRE_SUBAGENT_CONTEXT=on\n");
   process.env.MEMOIRE_INJECT_WRAPPER_TIMEOUT = "1";
   const client = mkClient({ sessions: sessions(), messages: { ses_parent: () => new Promise(() => {}) } });
   const hook = await makeHook({ client, timeline: "TIMELINE-BLOCK" });
-  const t0 = Date.now();
   const o = out();
-  await hook(childInput(), o);
-  check(Date.now() - t0 < 4500, `deadline: a hung messages call unblocks the hook (${Date.now() - t0} ms)`);
+  const { waited, stuck } = await onClock(() => hook(childInput(), o));
+  check(!stuck && waited === 1000, `deadline: a hung messages call unblocks the hook at the deadline (${waited} ms)`);
   check(o.parts.length === 1 && o.parts[0].text === "TIMELINE-BLOCK", "deadline: no parent part, timeline kept");
   delete process.env.MEMOIRE_INJECT_WRAPPER_TIMEOUT;
 }
@@ -634,12 +636,10 @@ for (const [tz, want] of [["UTC", "- 01:46:42 tool bash"], ["UTC-2", "- 03:46:42
   const client = mkClient({ sessions: sessions(), messages: { ses_parent: () => new Promise(() => {}) } });
   const { MemoirePlugin } = await import(pathToFileURL(pluginPath).href + `?v=${Math.random()}`);
   const hook = (await MemoirePlugin({ $: hangShell, directory: "/tmp/proj", client }))["chat.message"];
-  const t0 = Date.now();
   const o = out();
-  await hook(childInput(), o);
-  const ms = Date.now() - t0;
+  const { waited, stuck } = await onClock(() => hook(childInput(), o));
   // timeline ceiling = deadline + 2 s = 3 s; a sequential build would add its own full 1 s deadline
-  check(ms < 3500, `F11: a hung timeline and a hung parent fetch share one deadline (${ms} ms, sequential would be ~4000)`);
+  check(!stuck && waited === 3000, `F11: a hung timeline and a hung parent fetch share one deadline (${waited} ms, sequential would be 4000)`);
   delete process.env.MEMOIRE_INJECT_WRAPPER_TIMEOUT;
 }
 

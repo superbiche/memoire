@@ -17,12 +17,12 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
+import { children, onClock, until } from "./test-clock.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const pluginPath = process.env.MEMOIRE_PLUGIN_PATH ? path.resolve(process.env.MEMOIRE_PLUGIN_PATH) : path.resolve(here, "../opencode-plugin/memoire.js");
 let failures = 0;
 const check = (cond, label) => { if (!cond) { failures += 1; console.error(`FAIL: ${label}`); } };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "opencode-plugin-v2."));
 process.on("exit", () => { try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* */ } });
@@ -70,6 +70,8 @@ function makeCtx({ sessions = {}, contexts = {}, events = [], throwOnHook = fals
   const hooks = {};
   let release;
   const released = new Promise((r) => { release = r; });
+  let allRead;
+  const drained = new Promise((r) => { allRead = r; }); // the plugin has handled every event and asks for the next
   const ctx = {
     location: { directory: projDir },
     session: {
@@ -81,11 +83,13 @@ function makeCtx({ sessions = {}, contexts = {}, events = [], throwOnHook = fals
       subscribe: ({ signal }) => ({
         async *[Symbol.asyncIterator]() {
           for (const e of events) yield e;
+          allRead();
           await Promise.race([released, new Promise((r) => signal?.addEventListener("abort", r, { once: true }))]);
         },
       }),
     },
     hooks,
+    drained,
     release: () => release(),
   };
   return ctx;
@@ -138,13 +142,26 @@ check(mod.default.server === mod.MemoirePlugin, "the v1 face rides the default e
   process.env.MEMOIRE_INJECT_WRAPPER_TIMEOUT = "1";
   const ctx = makeCtx();
   const cleanup = await mod.default.setup(ctx);
-  const t0 = Date.now();
-  await ctx.hooks.prompt({ sessionID: "ses_hang", messageID: "m", prompt: { text: "x" }, delivery: "queued" });
-  const dt = Date.now() - t0;
-  check(dt < 3500, `a hanging injector is cut at the deadline (${dt} ms)`);
-  const d = dispatch("ses_hang");
-  ctx.hooks.context(d);
-  check(d.system.length === 0, "a hanging injector pushes nothing");
+  // `timeout` cuts the injector at its deadline (exit 124); the plugin's own timer is the second belt, for a
+  // `timeout` that does not do its work. The clock stands still while a process runs, so the load of the host
+  // does not decide which of the two ends the wait.
+  const prompt = (sessionID) => () => ctx.hooks.prompt({ sessionID, messageID: "m", prompt: { text: "x" }, delivery: "queued" });
+  const cut = await onClock(prompt("ses_hang"));
+  const ran = children.at(-1);
+  check([ran.file, ...ran.args].join(" ") === `timeout -k 2 1 ${injector}` && ran.child.exitCode === 124, `a hanging injector is cut at the deadline (${ran.file} ${ran.args.join(" ")}: exit ${ran.child.exitCode})`);
+  check(!cut.stuck && cut.waited === 0, `the timeout ends the wait, not the plugin's timer (${cut.waited} ms)`);
+  const bin = path.join(root, "bin"), savedPath = process.env.PATH;
+  fs.mkdirSync(bin); fs.writeFileSync(path.join(bin, "timeout"), "#!/bin/sh\nexec sleep 600\n", { mode: 0o755 });
+  process.env.PATH = `${bin}:${savedPath}`;
+  const belt = await onClock(prompt("ses_hang2"), { hung: true });
+  process.env.PATH = savedPath;
+  check(!belt.stuck && belt.waited === 3000, `without a timeout that works, the plugin's own timer releases the prompt at deadline+2s (${belt.waited} ms)`);
+  check(await until(() => children.at(-1).child.signalCode === "SIGKILL"), "and kills the process");
+  for (const sid of ["ses_hang", "ses_hang2"]) {
+    const d = dispatch(sid);
+    ctx.hooks.context(d);
+    check(d.system.length === 0, `a hanging injector pushes nothing (${sid})`);
+  }
   delete process.env.MEMOIRE_INJECT_WRAPPER_TIMEOUT;
   fs.writeFileSync(injectorMode, "ok");
   if (typeof cleanup === "function") cleanup();
@@ -220,16 +237,16 @@ check(mod.default.server === mod.MemoirePlugin, "the v1 face rides the default e
     null,
   ];
   const ctx = makeCtx({ events });
+  const triggered = () => children.filter((c) => c.file === trigger).map((c) => c.args[0]).join();
   const cleanup = await mod.default.setup(ctx);
-  await sleep(500);
-  const calls = triggerCallsOf();
-  check(calls.includes("ses_i1") && calls.includes("ses_i2"), `idle and terminal execution events spawn the trigger (${calls.join(",")})`);
-  check(!calls.includes("ses_no") && calls.length === 2, "other events and invalid ids spawn nothing");
+  await ctx.drained;
+  check(triggered() === "ses_i1,ses_i2", `idle and terminal execution events spawn the trigger, other events and invalid ids nothing (${triggered()})`);
+  check(await until(() => triggerCallsOf().length === 2), "the triggers run");
   fs.writeFileSync(envFile, "MEMOIRE_HOOK_CAPTURE=off\n");
   const ctx2 = makeCtx({ events: [{ type: "session.idle", data: { sessionID: "ses_i3" } }] });
   const cleanup2 = await mod.default.setup(ctx2);
-  await sleep(300);
-  check(!triggerCallsOf().includes("ses_i3"), "switch off: no spawn");
+  await ctx2.drained;
+  check(triggered() === "ses_i1,ses_i2", "switch off: no spawn");
   if (typeof cleanup === "function") cleanup();
   if (typeof cleanup2 === "function") cleanup2();
   ctx.release(); ctx2.release();

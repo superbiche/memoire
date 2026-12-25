@@ -706,10 +706,10 @@ spillpart p_linkin "$TOOLDIR/link_in"
 spillpart p_arch "$TOOLDIR/tool_arch"
 spillpart p_elsewhere "$SCRATCH/outside/tool_arch"
 OCENV+=(MEMOIRE_OPENCODE_TOOL_OUTPUT_DIR_FALLBACK="$SCRATCH/toolfb")
-t0="$(date +%s)"
-oc_prep "$DB"; timeout 60 "${OCC[@]}" --full >/dev/null 2>"$SCRATCH/t4.err"; rc=$?
+# A read that waits on the named pipe never ends: the 300 s only bound that run. A pipe that was opened at all
+# has another rejection than p_fifo's below.
+oc_prep "$DB"; timeout 300 "${OCC[@]}" --full >/dev/null 2>"$SCRATCH/t4.err"; rc=$?
 [[ "$rc" == "0" ]] || fail "T4: run exited $rc (124 = a named pipe blocked it): $(tail -2 "$SCRATCH/t4.err")"
-(( $(date +%s) - t0 < 30 )) || fail "T4: the run took too long (a pipe?)"
 outcome() { rec_items | jq -c --arg p "opencode:part:$1:u" 'select((.source_event_id | startswith($p)) and (.source_event_id | endswith(":outcome")))' | head -1; }
 rejected() { # pid reason
   local o; o="$(outcome "$1")"
